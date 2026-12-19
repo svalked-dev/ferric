@@ -124,8 +124,8 @@ fn encode_packet(pkt: &Packet, compression: Option<i32>) -> Vec<u8> {
     }
 }
 
-fn send_join_sequence<W: Write>(w: &mut W, seed: u64, compression: Option<i32>, entity_id: i32) -> std::io::Result<(f64, f64, f64)> {
-    let mut world = World::new("Ferric", seed, 0);
+fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: Option<i32>, entity_id: i32) -> std::io::Result<(f64, f64, f64)> {
+    let mut world = if flat { World::new_flat("Ferric", seed, 0) } else { World::new("Ferric", seed, 0) };
     for cx in -2..=2 {
         for cz in -2..=2 {
             world.generate_chunk(cx, cz);
@@ -242,7 +242,7 @@ fn chunk_to_network(chunk: &mc_core::Chunk) -> ([Option<[u16; 4096]>; 16], [u8; 
 
 static NEXT_ENTITY_ID: AtomicI32 = AtomicI32::new(2);
 
-pub fn spawn_listener(addr: &str, max_players: u16, seed: u64, tx: mpsc::Sender<NetMessage>) -> std::io::Result<()> {
+pub fn spawn_listener(addr: &str, max_players: u16, seed: u64, flat: bool, tx: mpsc::Sender<NetMessage>) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr)?;
     let online = Arc::new(AtomicUsize::new(0));
     println!("[net] listening {addr} (max players: {max_players})");
@@ -254,7 +254,7 @@ pub fn spawn_listener(addr: &str, max_players: u16, seed: u64, tx: mpsc::Sender<
                     let tx = tx.clone();
                     std::thread::spawn(move || {
                         online.fetch_add(1, Ordering::Relaxed);
-                        let res = handle_conn(s, max_players, seed, online.clone(), &tx);
+                        let res = handle_conn(s, max_players, seed, flat, online.clone(), &tx);
                         online.fetch_sub(1, Ordering::Relaxed);
                         if let Err(e) = res { eprintln!("[net] {e}"); }
                     });
@@ -269,7 +269,7 @@ pub fn spawn_listener(addr: &str, max_players: u16, seed: u64, tx: mpsc::Sender<
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnState { Handshake, Status, Login, Play }
 
-fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<AtomicUsize>, tx: &mpsc::Sender<NetMessage>) -> std::io::Result<()> {
+fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, online: Arc<AtomicUsize>, tx: &mpsc::Sender<NetMessage>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let peer = stream.peer_addr()?;
     let mut fr = FrameReader::new();
@@ -345,7 +345,7 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<A
                     stream.write_all(&encode_packet(&login_ok, compression))?;
 
                     let entity_id = NEXT_ENTITY_ID.fetch_add(1, Ordering::Relaxed);
-                    let (sx, sy, sz) = send_join_sequence(&mut stream, seed, compression, entity_id)?;
+                    let (sx, sy, sz) = send_join_sequence(&mut stream, seed, flat, compression, entity_id)?;
                     pos_x = sx; pos_y = sy; pos_z = sz;
 
                     let _ = tx.send(NetMessage::Login { name: name.clone(), uuid: uuid.clone(), entity_id, x: pos_x, y: pos_y, z: pos_z, reply: out_tx.clone() });

@@ -53,6 +53,7 @@ pub struct World {
     pub total_time: u64,
     pub tick_count: u64,
     pub raining: bool,
+    pub flat: bool,
     next_entity_id: i32,
 }
 
@@ -69,8 +70,14 @@ impl World {
     pub fn new(name: impl Into<String>, seed: u64, dimension: i32) -> Self {
         Self {
             name: name.into(), seed, dimension, chunks: HashMap::new(), entities: Vec::new(),
-            time: 0, total_time: 0, tick_count: 0, raining: false, next_entity_id: 1,
+            time: 0, total_time: 0, tick_count: 0, raining: false, flat: false, next_entity_id: 1,
         }
+    }
+
+    pub fn new_flat(name: impl Into<String>, seed: u64, dimension: i32) -> Self {
+        let mut w = Self::new(name, seed, dimension);
+        w.flat = true;
+        w
     }
 
     pub fn chunk(&self, cx: i32, cz: i32) -> Option<&Chunk> { self.chunks.get(&(cx, cz)) }
@@ -146,6 +153,20 @@ impl World {
     /// Простая детерминированная генерация: камень/земля/трава, уровень воды 63.
     pub fn generate_chunk(&mut self, cx: i32, cz: i32) {
         let mut chunk = Chunk::new(cx, cz);
+        if self.flat {
+            for lx in 0..16i32 {
+                for lz in 0..16i32 {
+                    chunk.set_state(lx, 0, lz, BlockState::of(7)); // bedrock
+                    chunk.set_state(lx, 1, lz, BlockState::of(3)); // dirt
+                    chunk.set_state(lx, 2, lz, BlockState::of(3)); // dirt
+                    chunk.set_state(lx, 3, lz, BlockState::of(2)); // grass
+                    chunk.biomes[((lz as usize) * 16) + lx as usize] = 1;
+                }
+            }
+            chunk.terrain_populated = true;
+            self.put_chunk(chunk);
+            return;
+        }
         for lx in 0..16usize {
             for lz in 0..16usize {
                 let wx = cx * 16 + lx as i32;

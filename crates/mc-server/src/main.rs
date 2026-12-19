@@ -49,6 +49,9 @@ struct Args {
     /// Путь к бинарнику java для моста
     #[arg(long, default_value = "java")]
     java_bin: String,
+    /// Плоский мир
+    #[arg(long, default_value_t = false)]
+    flat: bool,
 }
 
 struct Player {
@@ -157,7 +160,7 @@ fn send_chunks_around(player: &mut Player, world: &mut World, radius: i32) {
 fn main() {
     let args = Args::parse();
     let mut anvil = AnvilWorld::open(&args.world).expect("не удалось открыть каталог мира");
-    let mut world = World::new("Ferric", args.seed, 0);
+    let mut world = if args.flat { World::new_flat("Ferric", args.seed, 0) } else { World::new("Ferric", args.seed, 0) };
 
     if args.load {
         match anvil.load_into(&mut world, args.radius) {
@@ -181,7 +184,7 @@ fn main() {
     let (net_tx, net_rx) = std::sync::mpsc::channel();
     let mut players: Vec<Player> = Vec::new();
     if !args.bind.is_empty() {
-        net::spawn_listener(&args.bind, args.max_players, args.seed, net_tx)
+        net::spawn_listener(&args.bind, args.max_players, args.seed, args.flat, net_tx)
             .unwrap_or_else(|e| panic!("--bind {}: {e}", args.bind));
     }
 
