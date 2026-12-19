@@ -301,7 +301,10 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<A
         while let Some(frame) = fr.poll_frame() {
             let (id, body) = match decode_frame_parts(&frame, compression) {
                 Ok((id, body, _)) => (id, body),
-                Err(_) => break,
+                Err(e) => {
+                    eprintln!("[net] {peer} decode error: {e} (frame len {})", frame.len());
+                    break;
+                }
             };
 
             match (state, id) {
