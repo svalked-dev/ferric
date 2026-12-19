@@ -219,7 +219,7 @@ fn main() {
                         let add = Packet::PlayerListItemAdd {
                             uuid: existing.uuid.clone(),
                             name: existing.name.clone(),
-                            gamemode: 0,
+                            gamemode: 1,
                             ping: 0,
                         };
                         let _ = reply.send(encode(&add));
@@ -234,7 +234,7 @@ fn main() {
                     }
 
                     let add_new = Packet::PlayerListItemAdd {
-                        uuid: uuid.clone(), name: name.clone(), gamemode: 0, ping: 0,
+                        uuid: uuid.clone(), name: name.clone(), gamemode: 1, ping: 0,
                     };
                     let _ = reply.send(encode(&add_new));
                     broadcast(&players, &add_new, None);

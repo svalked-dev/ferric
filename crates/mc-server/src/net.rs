@@ -144,7 +144,7 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, compression: Option<i32>, 
 
     let join = Packet::JoinGame {
         entity_id,
-        gamemode: 0,
+        gamemode: 1, // creative
         dimension: 0,
         difficulty: 1,
         max_players: 20,
@@ -353,7 +353,9 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<A
                     state = ConnState::Play;
                     println!("[net] {} login as \"{}\" uuid {} (play)", peer, name, uuid);
                 }
-                (ConnState::Play, 0x00) => { /* Teleport Confirm */ }
+                (ConnState::Play, 0x00) => {
+                    println!("[net] {} teleport confirm", peer);
+                }
                 (ConnState::Play, 0x0B) => {
                     last_keepalive_ack = std::time::Instant::now();
                 }
