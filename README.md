@@ -16,11 +16,15 @@
 - packet compression (zlib, set compression threshold)
 - status ping
 - login (offline uuid), join game, spawn position, keepalive, chat
-- chunk data sending (1.12.2 format)
+- chunk data sending (1.12.2 format, correct bit packing)
 - basic world generation and anvil world load/save
+- flat world mode (`--flat`)
 - block dig/place sync (block change broadcast)
 - basic multiplayer player sync (player list add/remove, spawn player, movement/teleport/look, destroy entities)
 - basic chunk streaming around player
+- survival/creative mode setup
+- starter items on join
+- server time set to ulyanovsk (utc+4)
 - native mod loader (cdylib, c abi) with example mod
 - java bridge process (experimental)
 
@@ -43,7 +47,7 @@ cargo build --release --workspace
 ## run server
 
 ```sh
-cargo run -p mc-server -- --world ./world --ticks 0 --bind 0.0.0.0:25565 --max-players 20 --seed 1
+cargo run -p mc-server -- --world ./world --ticks 0 --bind 0.0.0.0:25565 --max-players 20 --seed 1 --flat
 ```
 
 ## layout
