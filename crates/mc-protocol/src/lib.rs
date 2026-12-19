@@ -166,8 +166,10 @@ pub enum Packet {
     EntityRelativeMove { entity_id: i32, dx: i16, dy: i16, dz: i16, on_ground: bool },
     EntityLookAndRelativeMove { entity_id: i32, dx: i16, dy: i16, dz: i16, yaw: u8, pitch: u8, on_ground: bool },
     EntityTeleport { entity_id: i32, x: f64, y: f64, z: f64, yaw: u8, pitch: u8, on_ground: bool },
+    EntityLook { entity_id: i32, yaw: u8, pitch: u8, on_ground: bool },
     EntityHeadLook { entity_id: i32, yaw: u8 },
     DestroyEntities { entity_ids: Vec<i32> },
+    UnloadChunk { chunk_x: i32, chunk_z: i32 },
 }
 
 impl Packet {
@@ -199,8 +201,10 @@ impl Packet {
             Packet::EntityRelativeMove { .. } => 0x26,
             Packet::EntityLookAndRelativeMove { .. } => 0x27,
             Packet::EntityTeleport { .. } => 0x4C,
+            Packet::EntityLook { .. } => 0x28,
             Packet::EntityHeadLook { .. } => 0x36,
             Packet::DestroyEntities { .. } => 0x32,
+            Packet::UnloadChunk { .. } => 0x1D,
         }
     }
 
@@ -287,6 +291,11 @@ impl Packet {
                 w.u8(*yaw).u8(*pitch);
                 w.bool(*on_ground);
             }
+            Packet::EntityLook { entity_id, yaw, pitch, on_ground } => {
+                w.varint(*entity_id);
+                w.u8(*yaw).u8(*pitch);
+                w.bool(*on_ground);
+            }
             Packet::EntityHeadLook { entity_id, yaw } => {
                 w.varint(*entity_id);
                 w.u8(*yaw);
@@ -294,6 +303,9 @@ impl Packet {
             Packet::DestroyEntities { entity_ids } => {
                 w.varint(entity_ids.len() as i32);
                 for id in entity_ids { w.varint(*id); }
+            }
+            Packet::UnloadChunk { chunk_x, chunk_z } => {
+                w.i32(*chunk_x).i32(*chunk_z);
             }
         }
         w.buf

@@ -142,6 +142,16 @@ fn send_chunks_around(player: &mut Player, world: &mut World, radius: i32) {
             }
         }
     }
+    // unload chunks outside radius
+    let to_unload: Vec<(i32, i32)> = player.sent_chunks
+        .iter()
+        .copied()
+        .filter(|(cx, cz)| (*cx - pcx).abs() > radius || (*cz - pcz).abs() > radius)
+        .collect();
+    for (cx, cz) in to_unload {
+        player.sent_chunks.remove(&(cx, cz));
+        let _ = player.reply.send(encode(&Packet::UnloadChunk { chunk_x: cx, chunk_z: cz }));
+    }
 }
 
 fn main() {
@@ -276,9 +286,8 @@ fn main() {
                                 entity_id: p.entity_id, dx: dx as i16, dy: dy as i16, dz: dz as i16, on_ground,
                             });
                         } else if look_changed {
-                            // look-only update: send teleport for correctness
-                            updates.push(Packet::EntityTeleport {
-                                entity_id: p.entity_id, x, y, z, yaw: yaw_b, pitch: pitch_b, on_ground,
+                            updates.push(Packet::EntityLook {
+                                entity_id: p.entity_id, yaw: yaw_b, pitch: pitch_b, on_ground,
                             });
                         }
                         if look_changed { head_yaw = Some((p.entity_id, yaw_b)); }
