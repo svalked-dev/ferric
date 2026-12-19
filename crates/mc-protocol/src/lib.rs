@@ -149,14 +149,14 @@ pub enum Packet {
     SpawnPosition { x: i32, y: i32, z: i32 },
     PlayerAbilities { flags: u8, fly_speed: f32, fov_modifier: f32 },
     PlayerPositionAndLook { x: f64, y: f64, z: f64, yaw: f32, pitch: f32, flags: u8, teleport_id: i32 },
-    KeepAlive { id: i32 },
+    KeepAlive { id: i64 },
     Chat { message: String, position: u8 },
     TimeUpdate { world_age: i64, time_of_day: i64 },
     BlockChange { x: i32, y: i32, z: i32, block_state_id: i32 },
     Disconnect { reason: String },
     PluginMessage { channel: String, data: Vec<u8> },
     // play (serverbound, minimal)
-    KeepAliveServerbound { id: i32 },
+    KeepAliveServerbound { id: i64 },
     ChatServerbound { message: String },
     // play (clientbound, multiplayer sync)
     SetCompression { threshold: i32 },
@@ -235,7 +235,7 @@ impl Packet {
             Packet::PlayerPositionAndLook { x, y, z, yaw, pitch, flags, teleport_id } => {
                 w.f64(*x).f64(*y).f64(*z).f32(*yaw).f32(*pitch).u8(*flags).varint(*teleport_id);
             }
-            Packet::KeepAlive { id } => { w.varint(*id); }
+            Packet::KeepAlive { id } => { w.i64(*id); }
             Packet::Chat { message, position } => { w.string(message).u8(*position); }
             Packet::TimeUpdate { world_age, time_of_day } => { w.i64(*world_age).i64(*time_of_day); }
             Packet::BlockChange { x, y, z, block_state_id } => {
@@ -248,7 +248,7 @@ impl Packet {
                 // payload is raw bytes (brand uses a String inside)
                 w.buf.extend_from_slice(data);
             }
-            Packet::KeepAliveServerbound { id } => { w.varint(*id); }
+            Packet::KeepAliveServerbound { id } => { w.i64(*id); }
             Packet::ChatServerbound { message } => { w.string(message); }
             Packet::SetCompression { threshold } => { w.varint(*threshold); }
             Packet::PlayerListItemAdd { uuid, name, gamemode, ping } => {
@@ -382,9 +382,9 @@ pub fn decode_framed_with_compression(buf: &[u8], state: State, threshold: Optio
         (State::Status, 0x01) => Packet::Ping { payload: r.i64()? },
         (State::Login, 0x00) => Packet::LoginStart { name: r.string()? },
         (State::Login, 0x02) => Packet::LoginSuccess { uuid: r.string()?, username: r.string()? },
-        (State::Play, 0x0B) => Packet::KeepAliveServerbound { id: r.varint()? },
+        (State::Play, 0x0B) => Packet::KeepAliveServerbound { id: r.i64()? },
         (State::Play, 0x02) => Packet::ChatServerbound { message: r.string()? },
-        (_, 0x0B) => Packet::KeepAliveServerbound { id: r.varint()? },
+        (_, 0x0B) => Packet::KeepAliveServerbound { id: r.i64()? },
         _ => return Err(ProtoError::UnknownPacket(id)),
     };
     let _ = r; // body may have extra fields for known packets we don't fully parse

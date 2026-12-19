@@ -277,7 +277,7 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<A
     let mut saw_ping_pong = false;
     let mut last_keepalive_sent = std::time::Instant::now();
     let mut last_keepalive_ack = std::time::Instant::now();
-    let mut keepalive_id: i32 = 1;
+    let mut keepalive_id: i64 = 1;
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
     let mut compression: Option<i32> = None;
     let mut player_name: Option<String> = None;
