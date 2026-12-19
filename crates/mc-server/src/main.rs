@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use mc_api::{Event, EventKind, EventPayload, ServerStartPayload};
-use mc_core::{vanilla_blocks, vanilla_items, World};
+use mc_core::{vanilla_blocks, vanilla_items, BlockState, World};
 use mc_loader::ModHost;
+use mc_protocol::Packet;
 use mc_world::AnvilWorld;
 
 mod net;
@@ -49,6 +50,35 @@ struct Args {
     java_bin: String,
 }
 
+struct Player {
+    entity_id: i32,
+    name: String,
+    uuid: String,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+    reply: std::sync::mpsc::Sender<Vec<u8>>,
+}
+
+fn angle_byte(deg: f32) -> u8 {
+    ((deg / 360.0 * 256.0).round() as i32 & 0xFF) as u8
+}
+
+fn encode(pkt: &Packet) -> Vec<u8> {
+    pkt.encode_framed_compressed(256)
+}
+
+fn broadcast(players: &[Player], pkt: &Packet, except: Option<&str>) {
+    let frame = encode(pkt);
+    for p in players {
+        if except.map(|n| n == p.name).unwrap_or(false) { continue; }
+        let _ = p.reply.send(frame.clone());
+    }
+}
+
 fn main() {
     let args = Args::parse();
     let mut anvil = AnvilWorld::open(&args.world).expect("не удалось открыть каталог мира");
@@ -72,9 +102,9 @@ fn main() {
 
     let mut host = ModHost::new(vanilla_blocks(), vanilla_items(), world);
 
-    // Сетевой слушатель по требованию (--bind). Протокол 340: статус/пинг/pre-login.
+    // Сетевой слушатель по требованию (--bind). Протокол 340.
     let (net_tx, net_rx) = std::sync::mpsc::channel();
-    let mut peers: Vec<std::sync::mpsc::Sender<Vec<u8>>> = Vec::new();
+    let mut players: Vec<Player> = Vec::new();
     if !args.bind.is_empty() {
         net::spawn_listener(&args.bind, args.max_players, args.seed, net_tx)
             .unwrap_or_else(|e| panic!("--bind {}: {e}", args.bind));
@@ -107,38 +137,110 @@ fn main() {
         // но сервер не блокируется на I/O.
         while let Ok(msg) = net_rx.try_recv() {
             match msg {
-                net::NetMessage::PreLogin { name, reply } => {
-                    println!("[server] pre-login: {name}");
-                    peers.push(reply);
+                net::NetMessage::Login { name, uuid, entity_id, x, y, z, reply } => {
+                    println!("[server] login: {name} ({entity_id})");
+
+                    for existing in &players {
+                        let add = Packet::PlayerListItemAdd {
+                            uuid: existing.uuid.clone(),
+                            name: existing.name.clone(),
+                            gamemode: 0,
+                            ping: 0,
+                        };
+                        let _ = reply.send(encode(&add));
+                        let spawn = Packet::SpawnPlayer {
+                            entity_id: existing.entity_id,
+                            uuid: existing.uuid.clone(),
+                            x: existing.x, y: existing.y, z: existing.z,
+                            yaw: angle_byte(existing.yaw),
+                            pitch: angle_byte(existing.pitch),
+                        };
+                        let _ = reply.send(encode(&spawn));
+                    }
+
+                    let add_new = Packet::PlayerListItemAdd {
+                        uuid: uuid.clone(), name: name.clone(), gamemode: 0, ping: 0,
+                    };
+                    let _ = reply.send(encode(&add_new));
+                    broadcast(&players, &add_new, None);
+
+                    let spawn_new = Packet::SpawnPlayer {
+                        entity_id, uuid: uuid.clone(), x, y, z, yaw: 0, pitch: 0,
+                    };
+                    broadcast(&players, &spawn_new, None);
+
+                    players.push(Player { entity_id, name, uuid, x, y, z, yaw: 0.0, pitch: 0.0, on_ground: false, reply });
                 }
-                net::NetMessage::Chat { message } => {
-                    println!("[server] чат: {message}");
+                net::NetMessage::Chat { name, message } => {
+                    println!("[chat] <{name}> {message}");
                     let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
-                    let json = format!("{{\"text\":\"{}\"}}", escaped);
-                    let pkt = mc_protocol::Packet::Chat { message: json }.encode_framed();
-                    peers.retain(|p| p.send(pkt.clone()).is_ok());
+                    let json = format!("{{\"text\":\"<{}> {}\"}}", name, escaped);
+                    broadcast(&players, &Packet::Chat { message: json }, None);
                 }
-                net::NetMessage::Dig { x, y, z, status } => {
-                    if status == 0 || status == 2 {
-                        host.world.set_block_state(x, y, z, mc_core::BlockState::of(0));
-                        let pkt = mc_protocol::Packet::BlockChange { x, y, z, block_state_id: 0 }.encode_framed();
-                        peers.retain(|p| p.send(pkt.clone()).is_ok());
+                net::NetMessage::Move { name, x, y, z, yaw, pitch, on_ground, position_changed, look_changed } => {
+                    let mut updates: Vec<Packet> = Vec::new();
+                    let mut head_yaw: Option<(i32, u8)> = None;
+                    if let Some(p) = players.iter_mut().find(|p| p.name == name) {
+                        let dx = ((x * 32.0 - p.x * 32.0) * 128.0) as i32;
+                        let dy = ((y * 32.0 - p.y * 32.0) * 128.0) as i32;
+                        let dz = ((z * 32.0 - p.z * 32.0) * 128.0) as i32;
+                        let yaw_b = angle_byte(yaw);
+                        let pitch_b = angle_byte(pitch);
+                        let moved = position_changed && (dx != 0 || dy != 0 || dz != 0);
+                        let big_move = dx < i16::MIN as i32 || dx > i16::MAX as i32
+                            || dy < i16::MIN as i32 || dy > i16::MAX as i32
+                            || dz < i16::MIN as i32 || dz > i16::MAX as i32;
+
+                        if position_changed && big_move {
+                            updates.push(Packet::EntityTeleport {
+                                entity_id: p.entity_id, x, y, z, yaw: yaw_b, pitch: pitch_b, on_ground,
+                            });
+                        } else if moved && look_changed {
+                            updates.push(Packet::EntityLookAndRelativeMove {
+                                entity_id: p.entity_id, dx: dx as i16, dy: dy as i16, dz: dz as i16,
+                                yaw: yaw_b, pitch: pitch_b, on_ground,
+                            });
+                        } else if moved {
+                            updates.push(Packet::EntityRelativeMove {
+                                entity_id: p.entity_id, dx: dx as i16, dy: dy as i16, dz: dz as i16, on_ground,
+                            });
+                        } else if look_changed {
+                            // look-only update: send teleport for correctness
+                            updates.push(Packet::EntityTeleport {
+                                entity_id: p.entity_id, x, y, z, yaw: yaw_b, pitch: pitch_b, on_ground,
+                            });
+                        }
+                        if look_changed { head_yaw = Some((p.entity_id, yaw_b)); }
+                        p.x = x; p.y = y; p.z = z; p.yaw = yaw; p.pitch = pitch; p.on_ground = on_ground;
+                    }
+                    for pkt in &updates { broadcast(&players, pkt, Some(&name)); }
+                    if let Some((entity_id, yaw_b)) = head_yaw {
+                        broadcast(&players, &Packet::EntityHeadLook { entity_id, yaw: yaw_b }, Some(&name));
                     }
                 }
-                net::NetMessage::Place { x, y, z, face } => {
+                net::NetMessage::Dig { name: _, x, y, z, status } => {
+                    if status == 0 || status == 2 {
+                        host.world.set_block_state(x, y, z, BlockState::of(0));
+                        broadcast(&players, &Packet::BlockChange { x, y, z, block_state_id: 0 }, None);
+                    }
+                }
+                net::NetMessage::Place { name: _, x, y, z, face } => {
                     let (dx, dy, dz) = match face {
                         0 => (0,-1,0), 1 => (0,1,0), 2 => (0,0,-1), 3 => (0,0,1), 4 => (-1,0,0), 5 => (1,0,0),
                         _ => (0,1,0),
                     };
                     let (bx,by,bz) = (x+dx, y+dy, z+dz);
-                    host.world.set_block_state(bx, by, bz, mc_core::BlockState::of(1));
-                    let pkt = mc_protocol::Packet::BlockChange { x: bx, y: by, z: bz, block_state_id: 1 << 4 }.encode_framed();
-                    peers.retain(|p| p.send(pkt.clone()).is_ok());
+                    host.world.set_block_state(bx, by, bz, BlockState::of(1));
+                    broadcast(&players, &Packet::BlockChange { x: bx, y: by, z: bz, block_state_id: 1 << 4 }, None);
                 }
-                net::NetMessage::Raw { data } => {
-                    println!("[server] сырой пакет от клиента: {} байт", data.len());
+                net::NetMessage::Disconnected { name } => {
+                    if let Some(idx) = players.iter().position(|p| p.name == name) {
+                        let removed = players.remove(idx);
+                        println!("[server] disconnect: {}", removed.name);
+                        broadcast(&players, &Packet::DestroyEntities { entity_ids: vec![removed.entity_id] }, None);
+                        broadcast(&players, &Packet::PlayerListItemRemove { uuid: removed.uuid.clone() }, None);
+                    }
                 }
-                net::NetMessage::ConnectionClosed => {}
             }
         }
 

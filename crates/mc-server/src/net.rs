@@ -1,33 +1,24 @@
-//! TCP-сеть: серверный список пинга и pre-login по протоколу 340.
-//! Полная игровая синхронизация пока вне scope — логин завершается честным Disconnect.
+//! TCP networking for 1.12.2 (protocol 340): status, login, play.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use mc_protocol::{decode_varint, varint_len, PROTOCOL_VERSION};
 use mc_core::World;
-
-use std::sync::mpsc;
+use mc_protocol::{self, decode_frame_parts, decode_varint, encode_varint, varint_len, Packet, PROTOCOL_VERSION};
 
 #[derive(Debug)]
 pub enum NetMessage {
-    /// Игрок прошёл pre-login (имя из handshake/login start). reply — канал для отправки framed-пакетов клиенту.
-    PreLogin { name: String, reply: mpsc::Sender<Vec<u8>> },
-    /// Чат-сообщение от клиента.
-    Chat { message: String },
-    /// Игрок начал/закончил копать блок (status 0=start,2=finish).
-    Dig { x: i32, y: i32, z: i32, status: i32 },
-    /// Игрок поставил блок (упрощённо: позиция опорного блока + грань).
-    Place { x: i32, y: i32, z: i32, face: i32 },
-    /// Сырой кадр от клиента (в полной игре будет парсинг пакета).
-    Raw { data: Vec<u8> },
-    ConnectionClosed,
+    Login { name: String, uuid: String, entity_id: i32, x: f64, y: f64, z: f64, reply: mpsc::Sender<Vec<u8>> },
+    Chat { name: String, message: String },
+    Move { name: String, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool, position_changed: bool, look_changed: bool },
+    Dig { name: String, x: i32, y: i32, z: i32, status: i32 },
+    Place { name: String, x: i32, y: i32, z: i32, face: i32 },
+    Disconnected { name: String },
 }
 
-/// UUID «OfflinePlayer:name», как вычисляет ванильный сервер без лицензии.
 pub fn offline_uuid(name: &str) -> String {
     let mut d = md5_bytes(format!("OfflinePlayer:{name}").as_bytes());
     d[6] = (d[6] & 0x0f) | 0x30; // version 3
@@ -44,18 +35,15 @@ fn md5_bytes(data: &[u8]) -> [u8; 16] {
         6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21,
     ];
     let k: [u32; 64] = std::array::from_fn(|i| (((i as f64 + 1.0).sin()).abs() * 4_294_967_296.0).floor() as u32);
-
     let mut a0: u32 = 0x67452301;
     let mut b0: u32 = 0xefcdab89;
     let mut c0: u32 = 0x98badcfe;
     let mut d0: u32 = 0x10325476;
-
     let mut msg = data.to_vec();
     let bit_len = (data.len() as u64) * 8;
     msg.push(0x80);
     while msg.len() % 64 != 56 { msg.push(0); }
     msg.extend_from_slice(&bit_len.to_le_bytes());
-
     for chunk in msg.chunks(64) {
         let m: [u32; 16] = std::array::from_fn(|i| u32::from_le_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap()));
         let mut a = a0; let mut b = b0; let mut c = c0; let mut d = d0;
@@ -77,7 +65,6 @@ fn md5_bytes(data: &[u8]) -> [u8; 16] {
         c0 = c0.wrapping_add(c);
         d0 = d0.wrapping_add(d);
     }
-
     let mut out = [0u8; 16];
     out[0..4].copy_from_slice(&a0.to_le_bytes());
     out[4..8].copy_from_slice(&b0.to_le_bytes());
@@ -86,7 +73,6 @@ fn md5_bytes(data: &[u8]) -> [u8; 16] {
     out
 }
 
-/// Буфер входящих кадров с посимвольным разбором VarInt длины.
 struct FrameReader { buf: Vec<u8> }
 impl FrameReader {
     fn new() -> Self { Self { buf: Vec::new() } }
@@ -94,14 +80,14 @@ impl FrameReader {
         if self.buf.is_empty() { return None; }
         let mut pos = 0;
         let Ok(len) = decode_varint(&self.buf, &mut pos) else { return None };
-        if len < 0 { panic!("negative frame length"); }
+        if len < 0 { return None; }
         let total = pos + len as usize;
         if self.buf.len() < total { return None; }
         Some(self.buf.drain(..total).collect())
     }
 }
 
-fn write_frame<W: Write>(w: &mut W, id: i32, body: &[u8]) -> std::io::Result<()> {
+fn write_frame_uncompressed<W: Write>(w: &mut W, id: i32, body: &[u8]) -> std::io::Result<()> {
     let n = varint_len(id) + body.len();
     w.write_all(&varint_bytes(n as i32))?;
     w.write_all(&varint_bytes(id))?;
@@ -111,12 +97,7 @@ fn write_frame<W: Write>(w: &mut W, id: i32, body: &[u8]) -> std::io::Result<()>
 
 fn varint_bytes(v: i32) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut x = v as u32;
-    loop {
-        if x & !0x7f == 0 { out.push(x as u8); break; }
-        out.push(((x & 0x7f) | 0x80) as u8);
-        x >>= 7;
-    }
+    encode_varint(v, &mut out);
     out
 }
 
@@ -129,19 +110,40 @@ fn body_string(s: &str) -> Vec<u8> {
 
 fn decode_position(v: i64) -> (i32, i32, i32) {
     let x = (v >> 38) as i32;
-    let y = ((v >> 26) & 0xFFF) as i32;
+    let mut y = ((v >> 26) & 0xFFF) as i32;
     let mut z = (v & 0x3FFFFFF) as i32;
-    // sign-extend 26-bit
+    if y >= 0x800 { y -= 0x1000; }
     if z >= 1 << 25 { z -= 1 << 26; }
     (x, y, z)
 }
 
-/// Минимальная последовательность для входа в мир (1.12.2, protocol 340).
-fn send_join_sequence<W: Write>(w: &mut W, seed: u64) -> std::io::Result<()> {
-    use mc_protocol::Packet;
-    // JoinGame: entity_id=1, survival(0), overworld(0), normal(1), max 20, default, no reduced debug
+fn encode_packet(pkt: &Packet, compression: Option<i32>) -> Vec<u8> {
+    match compression {
+        Some(th) => pkt.encode_framed_compressed(th),
+        None => pkt.encode_framed(),
+    }
+}
+
+fn send_join_sequence<W: Write>(w: &mut W, seed: u64, compression: Option<i32>, entity_id: i32) -> std::io::Result<(f64, f64, f64)> {
+    let mut world = World::new("Ferric", seed, 0);
+    for cx in -2..=2 {
+        for cz in -2..=2 {
+            world.generate_chunk(cx, cz);
+        }
+    }
+
+    let mut spawn_y: i32 = 80;
+    if let Some(c) = world.chunk(0, 0) {
+        for y in (1..256).rev() {
+            if c.get_block(8, y, 8) != 0 { spawn_y = y + 2; break; }
+        }
+    }
+    let spawn_x = 8.5;
+    let spawn_y_f = spawn_y as f64;
+    let spawn_z = 8.5;
+
     let join = Packet::JoinGame {
-        entity_id: 1,
+        entity_id,
         gamemode: 0,
         dimension: 0,
         difficulty: 1,
@@ -149,60 +151,72 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64) -> std::io::Result<()> {
         level_type: "default".into(),
         reduced_debug: false,
     };
-    w.write_all(&join.encode_framed())?;
+    w.write_all(&encode_packet(&join, compression))?;
 
-    // Отправляем реальные (детерминированные) чанки вокруг спавна.
-    let mut world = World::new("Ferric", seed, 0);
     for cx in -2..=2 {
         for cz in -2..=2 {
-            world.generate_chunk(cx, cz);
             let (sections, biomes) = chunk_to_network(world.chunk(cx, cz).unwrap());
             let pkt = mc_protocol::encode_chunk_data_packet(cx, cz, true, &sections, &biomes);
-            w.write_all(&pkt)?;
+            // chunk packet is already framed uncompressed; reframe if compression is on
+            if let Some(th) = compression {
+                w.write_all(&reframe_raw_compressed(&pkt, th)?)?;
+            } else {
+                w.write_all(&pkt)?;
+            }
         }
     }
 
-    // Spawn на поверхности
-    let mut spawn_y: i32 = 80;
-    if let Some(c) = world.chunk(0, 0) {
-        for y in (1..256).rev() {
-            if c.get_block(8, y, 8) != 0 { spawn_y = y + 2; break; }
-        }
-    }
     let spawn = Packet::SpawnPosition { x: 8, y: spawn_y, z: 8 };
-    w.write_all(&spawn.encode_framed())?;
+    w.write_all(&encode_packet(&spawn, compression))?;
 
-    // PlayerAbilities: no flags, 0.05 fly speed, 0.1 fov
     let abilities = Packet::PlayerAbilities { flags: 0, fly_speed: 0.05, fov_modifier: 0.1 };
-    w.write_all(&abilities.encode_framed())?;
+    w.write_all(&encode_packet(&abilities, compression))?;
 
-    // TimeUpdate
-    let time = mc_protocol::Packet::TimeUpdate { world_age: 0, time_of_day: 1000 };
-    w.write_all(&time.encode_framed())?;
+    let time = Packet::TimeUpdate { world_age: 0, time_of_day: 1000 };
+    w.write_all(&encode_packet(&time, compression))?;
 
-    // Server brand (F3)
     let brand_name = "Ferric";
     let mut b = Vec::new();
-    mc_protocol::encode_varint(brand_name.len() as i32, &mut b);
+    encode_varint(brand_name.len() as i32, &mut b);
     b.extend_from_slice(brand_name.as_bytes());
-    let brand_pkt = mc_protocol::Packet::PluginMessage { channel: "MC|Brand".into(), data: b };
-    w.write_all(&brand_pkt.encode_framed())?;
+    let brand_pkt = Packet::PluginMessage { channel: "MC|Brand".into(), data: b };
+    w.write_all(&encode_packet(&brand_pkt, compression))?;
 
-    // Приветственное сообщение чата
-    let welcome = mc_protocol::Packet::Chat { message: "{\"text\":\"Ferric 1.12.2: подключено.\"}".into() };
-    w.write_all(&welcome.encode_framed())?;
-    let rust_msg = mc_protocol::Packet::Chat { message: "{\"text\":\"this server running on rust\"}".into() };
-    w.write_all(&rust_msg.encode_framed())?;
+    let welcome = Packet::Chat { message: "{\"text\":\"ferric 1.12.2: connected\"}".into() };
+    w.write_all(&encode_packet(&welcome, compression))?;
+    let rust_msg = Packet::Chat { message: "{\"text\":\"this server running on rust\"}".into() };
+    w.write_all(&encode_packet(&rust_msg, compression))?;
 
-    // PlayerPositionAndLook: поставить игрока над поверхностью
     let pos = Packet::PlayerPositionAndLook {
-        x: 8.5, y: spawn_y as f64, z: 8.5, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 1,
+        x: spawn_x, y: spawn_y_f, z: spawn_z, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 1,
     };
-    w.write_all(&pos.encode_framed())?;
-    Ok(())
+    w.write_all(&encode_packet(&pos, compression))?;
+    Ok((spawn_x, spawn_y_f, spawn_z))
 }
 
-/// Конвертация чанка mc-core в сетевой формат (секции 1.12.2).
+/// Reframe an already-framed uncompressed packet into compressed framing.
+fn reframe_raw_compressed(raw_framed: &[u8], threshold: i32) -> std::io::Result<Vec<u8>> {
+    let mut pos = 0;
+    let len = decode_varint(raw_framed, &mut pos).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))? as usize;
+    let end = pos + len;
+    let inner = &raw_framed[pos..end]; // id + body
+    let (data_length, data) = if inner.len() >= threshold as usize {
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        use std::io::Write as _;
+        enc.write_all(inner)?;
+        let compressed = enc.finish()?;
+        (inner.len() as i32, compressed)
+    } else {
+        (0i32, inner.to_vec())
+    };
+    let payload_len = varint_len(data_length) + data.len();
+    let mut out = Vec::with_capacity(varint_len(payload_len as i32) + payload_len);
+    encode_varint(payload_len as i32, &mut out);
+    encode_varint(data_length, &mut out);
+    out.extend_from_slice(&data);
+    Ok(out)
+}
+
 fn chunk_to_network(chunk: &mc_core::Chunk) -> ([Option<[u16; 4096]>; 16], [u8; 256]) {
     let mut sections: [Option<[u16; 4096]>; 16] = std::array::from_fn(|_| None);
     for sy in 0..16usize {
@@ -226,10 +240,12 @@ fn chunk_to_network(chunk: &mc_core::Chunk) -> ([Option<[u16; 4096]>; 16], [u8; 
     (sections, biomes)
 }
 
+static NEXT_ENTITY_ID: AtomicI32 = AtomicI32::new(2);
+
 pub fn spawn_listener(addr: &str, max_players: u16, seed: u64, tx: mpsc::Sender<NetMessage>) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr)?;
     let online = Arc::new(AtomicUsize::new(0));
-    println!("[net] слушаю {addr} (макс. игроков: {max_players})");
+    println!("[net] listening {addr} (max players: {max_players})");
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
@@ -243,146 +259,194 @@ pub fn spawn_listener(addr: &str, max_players: u16, seed: u64, tx: mpsc::Sender<
                         if let Err(e) = res { eprintln!("[net] {e}"); }
                     });
                 }
-                Err(e) => eprintln!("[net] приём: {e}"),
+                Err(e) => eprintln!("[net] accept: {e}"),
             }
         }
     });
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnState { Handshake, Status, Login, Play }
+
 fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<AtomicUsize>, tx: &mpsc::Sender<NetMessage>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let peer = stream.peer_addr()?;
     let mut fr = FrameReader::new();
-    let mut state = State::Handshake;
+    let mut state = ConnState::Handshake;
     let mut saw_ping_pong = false;
     let mut last_keepalive = std::time::Instant::now();
     let mut keepalive_id: i32 = 1;
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let mut compression: Option<i32> = None;
+    let mut player_name: Option<String> = None;
+    // last known position for server-side tracking (used when only look packets arrive)
+    let mut pos_x = 8.5f64;
+    let mut pos_y = 80.0f64;
+    let mut pos_z = 8.5f64;
+    let mut yaw = 0.0f32;
+    let mut pitch = 0.0f32;
+    let mut on_ground = false;
 
     loop {
-        // Читаем в буфер до появления целого кадра.
         let mut tmp = [0u8; 4096];
         match stream.read(&mut tmp) {
             Ok(0) => break,
-            Ok(n) => {
-                fr.buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Ok(n) => fr.buf.extend_from_slice(&tmp[..n]),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(e) => return Err(e),
         }
-        // Обрабатываем ВСЕ накопленные кадры.
+
         while let Some(frame) = fr.poll_frame() {
-            if frame.is_empty() { continue; }
-            let mut p = 0usize;
-            let Ok(_len) = decode_varint(&frame, &mut p) else { break };
-            let Ok(id) = decode_varint(&frame, &mut p) else { break };
-            let body = &frame[p..];
+            let (id, body) = match decode_frame_parts(&frame, compression) {
+                Ok((id, body, _)) => (id, body),
+                Err(_) => break,
+            };
+
             match (state, id) {
-                (State::Handshake, 0x00) => {
-                    let mut r = mc_protocol::Reader::new(body);
+                (ConnState::Handshake, 0x00) => {
+                    let mut r = mc_protocol::Reader::new(&body);
                     let protocol = match r.varint() { Ok(v) => v, Err(_) => return Ok(()) };
                     let _host = match r.string() { Ok(h) => h, Err(_) => return Ok(()) };
                     let _port = match r.u16() { Ok(p) => p, Err(_) => return Ok(()) };
                     let next = match r.varint() { Ok(v) => v, Err(_) => return Ok(()) };
                     if protocol != PROTOCOL_VERSION { return Ok(()); }
-                    state = match next { 1 => State::Status, 2 => State::Login, _ => return Ok(()) };
+                    state = match next { 1 => ConnState::Status, 2 => ConnState::Login, _ => return Ok(()) };
                 }
-                (State::Status, 0x00) => {
-                    let desc = format!(r#"{{"version":{{"name":"1.12.2","protocol":{}}},"players":{{"max":{},"online":{}}},"description":"Ferric 1.12.2 (dev)"}}"#,
+                (ConnState::Status, 0x00) => {
+                    let desc = format!(r#"{{"version":{{"name":"1.12.2","protocol":{}}},"players":{{"max":{},"online":{}}},"description":"ferric 1.12.2 (wip)"}}"#,
                         PROTOCOL_VERSION, max_players, online.load(Ordering::Relaxed));
-                    write_frame(&mut stream, 0x00, &body_string(&desc))?;
+                    write_frame_uncompressed(&mut stream, 0x00, &body_string(&desc))?;
                 }
-                (State::Status, 0x01) => {
-                    let mut r = mc_protocol::Reader::new(body);
+                (ConnState::Status, 0x01) => {
+                    let mut r = mc_protocol::Reader::new(&body);
                     let payload = match r.i64() { Ok(v) => v, Err(_) => continue };
                     let mut echo = Vec::with_capacity(8);
                     echo.extend_from_slice(&payload.to_be_bytes());
-                    write_frame(&mut stream, 0x01, &echo)?;
+                    write_frame_uncompressed(&mut stream, 0x01, &echo)?;
                     saw_ping_pong = true;
                 }
-                (State::Login, 0x00) => {
-                    let mut r = mc_protocol::Reader::new(body);
+                (ConnState::Login, 0x00) => {
+                    let mut r = mc_protocol::Reader::new(&body);
                     let name = match r.string() { Ok(n) => n, Err(_) => break };
                     let uuid = offline_uuid(&name);
-                    let _ = tx.send(NetMessage::PreLogin { name: name.clone(), reply: out_tx.clone() });
-                    // LoginSuccess (id 0x02): UUID + имя.
-                    let mut ls = body_string(&uuid);
-                    ls.extend_from_slice(&body_string(&name));
-                    write_frame(&mut stream, 0x02, &ls)?;
-                    // Минимальная последовательность входа в игру (protocol 340).
-                    send_join_sequence(&mut stream, seed)?;
-                    state = State::Play;
-                    println!("[net] {} pre-login как «{name}», UUID {} (play)", peer, uuid);
+
+                    // SetCompression (login, 0x03) then enable compression for following packets.
+                    let threshold: i32 = 256;
+                    let set_comp = Packet::SetCompression { threshold };
+                    stream.write_all(&set_comp.encode_framed())?; // sent uncompressed
+                    compression = Some(threshold);
+
+                    let login_ok = Packet::LoginSuccess { uuid: uuid.clone(), username: name.clone() };
+                    stream.write_all(&encode_packet(&login_ok, compression))?;
+
+                    let entity_id = NEXT_ENTITY_ID.fetch_add(1, Ordering::Relaxed);
+                    let (sx, sy, sz) = send_join_sequence(&mut stream, seed, compression, entity_id)?;
+                    pos_x = sx; pos_y = sy; pos_z = sz;
+
+                    let _ = tx.send(NetMessage::Login { name: name.clone(), uuid: uuid.clone(), entity_id, x: pos_x, y: pos_y, z: pos_z, reply: out_tx.clone() });
+                    player_name = Some(name.clone());
+                    state = ConnState::Play;
+                    println!("[net] {} login as \"{}\" uuid {} (play)", peer, name, uuid);
                 }
-                (State::Play, 0x00) => {
-                    // Teleport Confirm — клиент подтвердил телепорт.
-                }
-                (State::Play, 0x0B) => {
-                    // KeepAlive serverbound — подтверждение от клиента.
-                }
-                (State::Play, 0x02) => {
-                    // Chat message (serverbound)
-                    let mut r = mc_protocol::Reader::new(body);
+                (ConnState::Play, 0x00) => { /* Teleport Confirm */ }
+                (ConnState::Play, 0x0B) => { /* KeepAlive serverbound */ }
+                (ConnState::Play, 0x02) => {
+                    let mut r = mc_protocol::Reader::new(&body);
                     if let Ok(msg) = r.string() {
-                        let _ = tx.send(NetMessage::Chat { message: msg });
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Chat { name: name.clone(), message: msg });
+                        }
                     }
                 }
-                (State::Play, 0x0C) | (State::Play, 0x0D) | (State::Play, 0x0E) | (State::Play, 0x0F) => {
-                    // Player / Position / PositionAndLook / Look — пока игнорируем (нет сущности игрока).
+                (ConnState::Play, 0x0C) => {
+                    // Player (on_ground)
+                    let mut r = mc_protocol::Reader::new(&body);
+                    if let Ok(og) = r.bool() {
+                        on_ground = og;
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Move { name: name.clone(), x: pos_x, y: pos_y, z: pos_z, yaw, pitch, on_ground, position_changed: false, look_changed: false });
+                        }
+                    }
                 }
-                (State::Play, 0x14) => {
-                    // Player Digging
-                    let mut r = mc_protocol::Reader::new(body);
+                (ConnState::Play, 0x0D) => {
+                    // Player Position
+                    let mut r = mc_protocol::Reader::new(&body);
+                    if let (Ok(x), Ok(y), Ok(z), Ok(og)) = (r.f64(), r.f64(), r.f64(), r.bool()) {
+                        pos_x = x; pos_y = y; pos_z = z; on_ground = og;
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Move { name: name.clone(), x, y, z, yaw, pitch, on_ground, position_changed: true, look_changed: false });
+                        }
+                    }
+                }
+                (ConnState::Play, 0x0E) => {
+                    // Player Position And Look
+                    let mut r = mc_protocol::Reader::new(&body);
+                    if let (Ok(x), Ok(y), Ok(z), Ok(ya), Ok(pi), Ok(og)) = (r.f64(), r.f64(), r.f64(), r.f32(), r.f32(), r.bool()) {
+                        pos_x = x; pos_y = y; pos_z = z; yaw = ya; pitch = pi; on_ground = og;
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Move { name: name.clone(), x, y, z, yaw, pitch, on_ground, position_changed: true, look_changed: true });
+                        }
+                    }
+                }
+                (ConnState::Play, 0x0F) => {
+                    // Player Look
+                    let mut r = mc_protocol::Reader::new(&body);
+                    if let (Ok(ya), Ok(pi), Ok(og)) = (r.f32(), r.f32(), r.bool()) {
+                        yaw = ya; pitch = pi; on_ground = og;
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Move { name: name.clone(), x: pos_x, y: pos_y, z: pos_z, yaw, pitch, on_ground, position_changed: false, look_changed: true });
+                        }
+                    }
+                }
+                (ConnState::Play, 0x14) => {
+                    let mut r = mc_protocol::Reader::new(&body);
                     if let (Ok(status), Ok(pos), Ok(_face)) = (r.varint(), r.i64(), r.u8()) {
                         let (x, y, z) = decode_position(pos);
-                        let _ = tx.send(NetMessage::Dig { x, y, z, status });
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Dig { name: name.clone(), x, y, z, status });
+                        }
                     }
                 }
-                (State::Play, 0x1F) => {
-                    // Player Block Placement
-                    let mut r = mc_protocol::Reader::new(body);
+                (ConnState::Play, 0x1F) => {
+                    let mut r = mc_protocol::Reader::new(&body);
                     if let (Ok(pos), Ok(face), Ok(_hand), Ok(_cx), Ok(_cy), Ok(_cz)) =
                         (r.i64(), r.varint(), r.varint(), r.f32(), r.f32(), r.f32()) {
                         let (x, y, z) = decode_position(pos);
-                        let _ = tx.send(NetMessage::Place { x, y, z, face });
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Place { name: name.clone(), x, y, z, face });
+                        }
                     }
                 }
-                (State::Play, 0x04) | (State::Play, 0x05) | (State::Play, 0x09) => {
-                    // Client Settings / Transaction / Plugin Message — игнорируем.
-                }
-                (State::Play, _id) => {
-                    // Прочие play-пакеты пока игнорируем.
-                    let _ = tx.send(NetMessage::Raw { data: frame.clone() });
+                (ConnState::Play, _id) => {
+                    // ignore other play packets
                 }
                 _ => {
-                    // Неизвестный/неподдерживаемый пакет: в play игнорируем, иначе закрываем.
-                    if state != State::Play { return Ok(()); }
+                    if state != ConnState::Play { return Ok(()); }
                 }
             }
         }
+
         if saw_ping_pong { break; }
-        // KeepAlive в play-состоянии, чтобы клиент не отваливался по таймауту.
-        if state == State::Play && last_keepalive.elapsed() >= Duration::from_secs(5) {
-            let ka = mc_protocol::Packet::KeepAlive { id: keepalive_id };
-            stream.write_all(&ka.encode_framed())?;
-            let time = mc_protocol::Packet::TimeUpdate { world_age: (keepalive_id as i64) * 100, time_of_day: 1000 };
-            stream.write_all(&time.encode_framed())?;
+        if state == ConnState::Play && last_keepalive.elapsed() >= Duration::from_secs(5) {
+            let ka = Packet::KeepAlive { id: keepalive_id };
+            stream.write_all(&encode_packet(&ka, compression))?;
+            let time = Packet::TimeUpdate { world_age: (keepalive_id as i64) * 100, time_of_day: 1000 };
+            stream.write_all(&encode_packet(&time, compression))?;
             keepalive_id = keepalive_id.wrapping_add(1);
             last_keepalive = std::time::Instant::now();
         }
-        // Исходящие пакеты от главного потока (block changes и т.п.).
         while let Ok(frame) = out_rx.try_recv() {
             stream.write_all(&frame)?;
         }
     }
-    println!("[net] {} закрыл соединение", peer);
-    let _ = tx.send(NetMessage::ConnectionClosed);
+
+    if let Some(name) = player_name {
+        let _ = tx.send(NetMessage::Disconnected { name });
+    }
+    println!("[net] {} disconnected", peer);
     Ok(())
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum State { Handshake, Status, Login, Play }
 
 #[cfg(test)]
 mod tests {
@@ -390,11 +454,9 @@ mod tests {
 
     #[test]
     fn offline_uuid_matches_vanilla() {
-        // «OfflinePlayer:Dinnerbone» у ванильного сервера даёт этот UUID (проверено hashlib.md5).
         assert_eq!(offline_uuid("Dinnerbone"), "4d258a81-2358-3084-8166-05b9faccad80");
         let u = offline_uuid("TestPlayer");
         assert_eq!(u.len(), 36);
-        // version nibble = первый символ третьей группы (индекс 14)
         assert_eq!(u.chars().nth(14), Some('3'));
         assert_eq!(u.chars().filter(|c| *c != '-').count(), 32);
     }
@@ -405,15 +467,13 @@ mod tests {
         let mut body = body_string(&uuid);
         body.extend_from_slice(&body_string("IvanTest"));
         let mut sink: Vec<u8> = Vec::new();
-        write_frame(&mut sink, 0x02, &body).unwrap();
-        // кадр = [varint(len)][id][тело]; id=2 (один байт)
-        assert_eq!(sink[0], 47); // длина кадра = 1(id) + 1(len uuid) + 36 + 1(len name) + 8
+        write_frame_uncompressed(&mut sink, 0x02, &body).unwrap();
+        assert_eq!(sink[0], 47);
         assert_eq!(sink[1], 0x02);
     }
 
     #[test]
     fn decode_position_roundtrip() {
-        // pack like client: ((x & 0x3FFFFFF) << 38) | ((y & 0xFFF) << 26) | (z & 0x3FFFFFF)
         let (x,y,z) = (10i32, 64i32, -20i32);
         let v: i64 = ((x as i64 & 0x3FFFFFF) << 38) | ((y as i64 & 0xFFF) << 26) | (z as i64 & 0x3FFFFFF);
         assert_eq!(decode_position(v), (x,y,z));
@@ -425,8 +485,7 @@ mod tests {
     #[test]
     fn frame_poll_splits_two_frames() {
         let mut fr = FrameReader::new();
-        // кадры: [varint(len)][id][body]
-        let mut a = varint_bytes(0x02); a.push(0x00); a.push(0x01);       // id 0 + тело из 1 байта
+        let mut a = varint_bytes(0x02); a.push(0x00); a.push(0x01);
         let mut b = varint_bytes(0x03); b.push(0x00); b.extend_from_slice(b"\x02\x03");
         fr.buf = [a.clone(), b.clone()].concat();
         assert_eq!(fr.poll_frame().unwrap(), a);

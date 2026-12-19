@@ -3,17 +3,21 @@
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
-    #[error("неполный пакет: нужно {need}, есть {have}")]
+    #[error("incomplete packet: need {need}, have {have}")]
     Underflow { need: usize, have: usize },
-    #[error("VarInt слишком длинный")]
+    #[error("varint too long")]
     VarIntTooLong,
-    #[error("неизвестный packet id: {0}")]
+    #[error("unknown packet id: {0}")]
     UnknownPacket(i32),
-    #[error("строка слишком длинная: {0}")]
+    #[error("string too long: {0}")]
     TooLong(usize),
+    #[error("bad compression: {0}")]
+    Compression(String),
 }
 
 pub type Result<T> = std::result::Result<T, ProtoError>;
+
+use std::io::{Read, Write as IoWrite};
 
 pub const PROTOCOL_VERSION: i32 = 340;
 
@@ -102,6 +106,7 @@ impl Writer {
     pub fn u8(&mut self, v: u8) -> &mut Self { self.buf.push(v); self }
     pub fn i8(&mut self, v: i8) -> &mut Self { self.buf.push(v as u8); self }
     pub fn u16(&mut self, v: u16) -> &mut Self { self.buf.extend_from_slice(&v.to_be_bytes()); self }
+    pub fn i16(&mut self, v: i16) -> &mut Self { self.buf.extend_from_slice(&v.to_be_bytes()); self }
     pub fn i32(&mut self, v: i32) -> &mut Self { self.buf.extend_from_slice(&v.to_be_bytes()); self }
     pub fn i64(&mut self, v: i64) -> &mut Self { self.buf.extend_from_slice(&v.to_be_bytes()); self }
     pub fn f32(&mut self, v: f32) -> &mut Self { self.buf.extend_from_slice(&v.to_be_bytes()); self }
@@ -110,6 +115,22 @@ impl Writer {
         self.varint(s.len() as i32);
         self.buf.extend_from_slice(s.as_bytes()); self
     }
+    pub fn uuid(&mut self, uuid: &str) -> &mut Self {
+        let (msb, lsb) = uuid_to_longs(uuid);
+        self.i64(msb).i64(lsb);
+        self
+    }
+}
+
+/// Parse "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" into (mostSigBits, leastSigBits).
+pub fn uuid_to_longs(uuid: &str) -> (i64, i64) {
+    let hex: String = uuid.chars().filter(|c| *c != '-').collect();
+    if hex.len() != 32 {
+        return (0, 0);
+    }
+    let msb = u64::from_str_radix(&hex[0..16], 16).unwrap_or(0) as i64;
+    let lsb = u64::from_str_radix(&hex[16..32], 16).unwrap_or(0) as i64;
+    (msb, lsb)
 }
 
 // ---------- пакеты ----------
@@ -134,9 +155,19 @@ pub enum Packet {
     BlockChange { x: i32, y: i32, z: i32, block_state_id: i32 },
     Disconnect { reason: String },
     PluginMessage { channel: String, data: Vec<u8> },
-    // play (serverbound, минимально)
+    // play (serverbound, minimal)
     KeepAliveServerbound { id: i32 },
     ChatServerbound { message: String },
+    // play (clientbound, multiplayer sync)
+    SetCompression { threshold: i32 },
+    PlayerListItemAdd { uuid: String, name: String, gamemode: i32, ping: i32 },
+    PlayerListItemRemove { uuid: String },
+    SpawnPlayer { entity_id: i32, uuid: String, x: f64, y: f64, z: f64, yaw: u8, pitch: u8 },
+    EntityRelativeMove { entity_id: i32, dx: i16, dy: i16, dz: i16, on_ground: bool },
+    EntityLookAndRelativeMove { entity_id: i32, dx: i16, dy: i16, dz: i16, yaw: u8, pitch: u8, on_ground: bool },
+    EntityTeleport { entity_id: i32, x: f64, y: f64, z: f64, yaw: u8, pitch: u8, on_ground: bool },
+    EntityHeadLook { entity_id: i32, yaw: u8 },
+    DestroyEntities { entity_ids: Vec<i32> },
 }
 
 impl Packet {
@@ -161,6 +192,15 @@ impl Packet {
             Packet::PluginMessage { .. } => 0x18,
             Packet::KeepAliveServerbound { .. } => 0x0B,
             Packet::ChatServerbound { .. } => 0x02,
+            Packet::SetCompression { .. } => 0x03,
+            Packet::PlayerListItemAdd { .. } => 0x2E,
+            Packet::PlayerListItemRemove { .. } => 0x2E,
+            Packet::SpawnPlayer { .. } => 0x05,
+            Packet::EntityRelativeMove { .. } => 0x26,
+            Packet::EntityLookAndRelativeMove { .. } => 0x27,
+            Packet::EntityTeleport { .. } => 0x4C,
+            Packet::EntityHeadLook { .. } => 0x36,
+            Packet::DestroyEntities { .. } => 0x32,
         }
     }
 
@@ -206,32 +246,122 @@ impl Packet {
             }
             Packet::KeepAliveServerbound { id } => { w.varint(*id); }
             Packet::ChatServerbound { message } => { w.string(message); }
+            Packet::SetCompression { threshold } => { w.varint(*threshold); }
+            Packet::PlayerListItemAdd { uuid, name, gamemode, ping } => {
+                w.varint(0); // action: add player
+                w.varint(1); // count
+                w.uuid(uuid);
+                w.string(name);
+                w.varint(0); // properties count
+                w.varint(*gamemode);
+                w.varint(*ping);
+                w.bool(false); // no display name
+            }
+            Packet::PlayerListItemRemove { uuid } => {
+                w.varint(4); // action: remove player
+                w.varint(1);
+                w.uuid(uuid);
+            }
+            Packet::SpawnPlayer { entity_id, uuid, x, y, z, yaw, pitch } => {
+                w.varint(*entity_id);
+                w.uuid(uuid);
+                w.f64(*x).f64(*y).f64(*z);
+                w.u8(*yaw).u8(*pitch);
+                // entity metadata terminator (1.12.2)
+                w.u8(0xFF);
+            }
+            Packet::EntityRelativeMove { entity_id, dx, dy, dz, on_ground } => {
+                w.varint(*entity_id);
+                w.i16(*dx).i16(*dy).i16(*dz);
+                w.bool(*on_ground);
+            }
+            Packet::EntityLookAndRelativeMove { entity_id, dx, dy, dz, yaw, pitch, on_ground } => {
+                w.varint(*entity_id);
+                w.i16(*dx).i16(*dy).i16(*dz);
+                w.u8(*yaw).u8(*pitch);
+                w.bool(*on_ground);
+            }
+            Packet::EntityTeleport { entity_id, x, y, z, yaw, pitch, on_ground } => {
+                w.varint(*entity_id);
+                w.f64(*x).f64(*y).f64(*z);
+                w.u8(*yaw).u8(*pitch);
+                w.bool(*on_ground);
+            }
+            Packet::EntityHeadLook { entity_id, yaw } => {
+                w.varint(*entity_id);
+                w.u8(*yaw);
+            }
+            Packet::DestroyEntities { entity_ids } => {
+                w.varint(entity_ids.len() as i32);
+                for id in entity_ids { w.varint(*id); }
+            }
         }
         w.buf
     }
 
-    /// framed = VarInt(len) + VarInt(id) + body — как в сетевом потоке 1.12.2.
+    /// framed = VarInt(len) + VarInt(id) + body (no compression).
     pub fn encode_framed(&self) -> Vec<u8> {
         let body = self.encode_body();
         let id = self.id();
-        let len = varint_len(id) + body.len();
-        let mut out = Vec::with_capacity(varint_len(len as i32) + len);
-        encode_varint(len as i32, &mut out);
-        encode_varint(id, &mut out);
-        out.extend_from_slice(&body);
-        out
+        encode_frame_uncompressed(id, &body)
+    }
+
+    /// framed with 1.12.2 compression framing.
+    pub fn encode_framed_compressed(&self, threshold: i32) -> Vec<u8> {
+        let body = self.encode_body();
+        let id = self.id();
+        encode_frame_compressed(id, &body, threshold)
     }
 }
 
-/// Декодирует один framed-пакет. Возвращает (пакет, количество байт) —
-/// состояние (`status`/`login`/`play`) передаёт вызывающий.
+fn encode_frame_uncompressed(id: i32, body: &[u8]) -> Vec<u8> {
+    let len = varint_len(id) + body.len();
+    let mut out = Vec::with_capacity(varint_len(len as i32) + len);
+    encode_varint(len as i32, &mut out);
+    encode_varint(id, &mut out);
+    out.extend_from_slice(body);
+    out
+}
+
+/// 1.12.2 compressed frame:
+/// [VarInt PacketLength] [VarInt DataLength] [Data]
+/// DataLength == 0 => Data is uncompressed (id+body), used when uncompressed size < threshold.
+/// DataLength > 0  => uncompressed size (>= threshold), Data is zlib-compressed (id+body).
+fn encode_frame_compressed(id: i32, body: &[u8], threshold: i32) -> Vec<u8> {
+    let mut inner = Vec::with_capacity(varint_len(id) + body.len());
+    encode_varint(id, &mut inner);
+    inner.extend_from_slice(body);
+
+    let (data_length, data) = if inner.len() >= threshold as usize {
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        // zlib compress; on failure fall back to uncompressed (should not happen)
+        if enc.write_all(&inner).is_ok() {
+            let compressed = enc.finish().unwrap_or_else(|_| inner.clone());
+            (inner.len() as i32, compressed)
+        } else {
+            (0i32, inner)
+        }
+    } else {
+        (0i32, inner)
+    };
+
+    let payload_len = varint_len(data_length) + data.len();
+    let mut out = Vec::with_capacity(varint_len(payload_len as i32) + payload_len);
+    encode_varint(payload_len as i32, &mut out);
+    encode_varint(data_length, &mut out);
+    out.extend_from_slice(&data);
+    out
+}
+
+/// Decodes one framed packet (no compression). Returns (packet, bytes_consumed).
 pub fn decode_framed(buf: &[u8], state: State) -> Result<(Packet, usize)> {
-    let mut pos = 0;
-    let len = decode_varint(buf, &mut pos)? as usize;
-    if pos + len > buf.len() { return Err(ProtoError::Underflow { need: len, have: buf.len() - pos }); }
-    let end = pos + len;
-    let id = decode_varint(buf, &mut pos)?;
-    let mut r = Reader { buf: &buf[pos..end], pos: 0 };
+    decode_framed_with_compression(buf, state, None)
+}
+
+/// Decodes one framed packet. `threshold` is Some when compression is enabled.
+pub fn decode_framed_with_compression(buf: &[u8], state: State, threshold: Option<i32>) -> Result<(Packet, usize)> {
+    let (id, body, consumed) = decode_frame_parts(buf, threshold)?;
+    let mut r = Reader { buf: &body, pos: 0 };
     let packet = match (state, id) {
         (State::Handshake, 0x00) => Packet::Handshake {
             protocol: r.varint()?, host: r.string()?, port: r.u16()?, next: r.varint()?,
@@ -242,11 +372,54 @@ pub fn decode_framed(buf: &[u8], state: State) -> Result<(Packet, usize)> {
         (State::Login, 0x02) => Packet::LoginSuccess { uuid: r.string()?, username: r.string()? },
         (State::Play, 0x0B) => Packet::KeepAliveServerbound { id: r.varint()? },
         (State::Play, 0x02) => Packet::ChatServerbound { message: r.string()? },
-        // fallback: keepalive id встречается в старых местах как 0x0B
         (_, 0x0B) => Packet::KeepAliveServerbound { id: r.varint()? },
         _ => return Err(ProtoError::UnknownPacket(id)),
     };
-    Ok((packet, end))
+    let _ = r; // body may have extra fields for known packets we don't fully parse
+    Ok((packet, consumed))
+}
+
+/// Extracts (packet_id, body_bytes, total_frame_bytes_consumed) from a framed packet.
+pub fn decode_frame_parts(buf: &[u8], threshold: Option<i32>) -> Result<(i32, Vec<u8>, usize)> {
+    let mut pos = 0;
+    let len = decode_varint(buf, &mut pos)? as usize;
+    if pos + len > buf.len() { return Err(ProtoError::Underflow { need: len, have: buf.len() - pos }); }
+    let end = pos + len;
+
+    let (id, body) = if let Some(th) = threshold {
+        let data_length = decode_varint(buf, &mut pos)? as usize;
+        if data_length == 0 {
+            // uncompressed: remaining bytes are (id + body)
+            let id = decode_varint(buf, &mut pos)?;
+            let body = buf[pos..end].to_vec();
+            (id, body)
+        } else {
+            if (data_length as i32) < th {
+                return Err(ProtoError::Compression(format!(
+                    "compressed packet below threshold: {data_length} < {th}"
+                )));
+            }
+            if data_length > 0x20_0000 {
+                return Err(ProtoError::Compression(format!("compressed packet too large: {data_length}")));
+            }
+            let mut dec = flate2::read::ZlibDecoder::new(&buf[pos..end]);
+            let mut decompressed = Vec::with_capacity(data_length);
+            dec.read_to_end(&mut decompressed).map_err(|e| ProtoError::Compression(e.to_string()))?;
+            if decompressed.len() != data_length {
+                return Err(ProtoError::Compression(format!(
+                    "decompressed size mismatch: got {}, expected {}",
+                    decompressed.len(), data_length
+                )));
+            }
+            let mut p = 0usize;
+            let id = decode_varint(&decompressed, &mut p)?;
+            (id, decompressed[p..].to_vec())
+        }
+    } else {
+        let id = decode_varint(buf, &mut pos)?;
+        (id, buf[pos..end].to_vec())
+    };
+    Ok((id, body, end))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,6 +545,94 @@ mod tests {
         let cz = i32::from_be_bytes(pkt[pos+4..pos+8].try_into().unwrap());
         assert_eq!(cx, 3);
         assert_eq!(cz, -2);
+    }
+
+    #[test]
+    fn compression_frame_roundtrip_uncompressed_below_threshold() {
+        // small payload: len(id+body) < threshold => DataLength = 0
+        let pkt = Packet::ChatServerbound { message: "hi".into() };
+        let threshold = 256;
+        let framed = pkt.encode_framed_compressed(threshold);
+        let (id, body, consumed) = decode_frame_parts(&framed, Some(threshold)).unwrap();
+        assert_eq!(consumed, framed.len());
+        assert_eq!(id, pkt.id());
+        let (decoded, _) = decode_framed_with_compression(&framed, State::Play, Some(threshold)).unwrap();
+        assert_eq!(decoded, pkt);
+        // verify DataLength was 0 (uncompressed path)
+        let mut pos = 0;
+        let _packet_len = decode_varint(&framed, &mut pos).unwrap();
+        let data_len = decode_varint(&framed, &mut pos).unwrap();
+        assert_eq!(data_len, 0);
+    }
+
+    #[test]
+    fn compression_frame_roundtrip_compressed_at_threshold() {
+        // payload >= threshold => DataLength = uncompressed size, data is zlib-compressed
+        let threshold = 8;
+        let msg = "x".repeat(64);
+        let pkt = Packet::ChatServerbound { message: msg.clone() };
+        let framed = pkt.encode_framed_compressed(threshold);
+        let (id, body, consumed) = decode_frame_parts(&framed, Some(threshold)).unwrap();
+        assert_eq!(consumed, framed.len());
+        assert_eq!(id, pkt.id());
+        let (decoded, _) = decode_framed_with_compression(&framed, State::Play, Some(threshold)).unwrap();
+        assert_eq!(decoded, pkt);
+
+        let mut pos = 0;
+        let _packet_len = decode_varint(&framed, &mut pos).unwrap();
+        let data_len = decode_varint(&framed, &mut pos).unwrap();
+        let inner_len = varint_len(pkt.id()) + pkt.encode_body().len();
+        assert_eq!(data_len as usize, inner_len);
+        assert!(inner_len >= threshold as usize);
+    }
+
+    #[test]
+    fn compression_threshold_boundary() {
+        // Build a packet whose (id+body) is exactly threshold-1 and threshold.
+        let threshold = 16;
+        // Find a message length that gives exact inner size.
+        // inner = varint(id=0x02) + varint(string_len) + string_bytes
+        // id varint is 1 byte. For small strings, string_len varint is 1 byte.
+        // inner = 1 + 1 + n
+        let below_n = (threshold as usize) - 1 - 1 - 1; // threshold-1
+        let at_n = below_n + 1; // threshold
+        let pkt_below = Packet::ChatServerbound { message: "a".repeat(below_n) };
+        let pkt_at = Packet::ChatServerbound { message: "a".repeat(at_n) };
+
+        let inner_below = varint_len(pkt_below.id()) + pkt_below.encode_body().len();
+        let inner_at = varint_len(pkt_at.id()) + pkt_at.encode_body().len();
+        assert_eq!(inner_below, (threshold as usize) - 1);
+        assert_eq!(inner_at, threshold as usize);
+
+        let framed_below = pkt_below.encode_framed_compressed(threshold);
+        let mut pos = 0;
+        let _pl = decode_varint(&framed_below, &mut pos).unwrap();
+        let dl = decode_varint(&framed_below, &mut pos).unwrap();
+        assert_eq!(dl, 0, "below threshold must not be compressed");
+
+        let framed_at = pkt_at.encode_framed_compressed(threshold);
+        let mut pos = 0;
+        let _pl = decode_varint(&framed_at, &mut pos).unwrap();
+        let dl = decode_varint(&framed_at, &mut pos).unwrap();
+        assert_eq!(dl as usize, inner_at, "at threshold must be compressed");
+
+        // both must decode
+        let (d1, _) = decode_framed_with_compression(&framed_below, State::Play, Some(threshold)).unwrap();
+        let (d2, _) = decode_framed_with_compression(&framed_at, State::Play, Some(threshold)).unwrap();
+        assert_eq!(d1, pkt_below);
+        assert_eq!(d2, pkt_at);
+    }
+
+    #[test]
+    fn set_compression_packet_encodes() {
+        let pkt = Packet::SetCompression { threshold: 256 };
+        let framed = pkt.encode_framed();
+        let mut pos = 0;
+        let _len = decode_varint(&framed, &mut pos).unwrap();
+        let id = decode_varint(&framed, &mut pos).unwrap();
+        assert_eq!(id, 0x03);
+        let threshold = decode_varint(&framed, &mut pos).unwrap();
+        assert_eq!(threshold, 256);
     }
 
     #[test]

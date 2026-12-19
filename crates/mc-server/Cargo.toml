@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
 mc-api.workspace = true
 mc-core.workspace = true
 mc-world.workspace = true
