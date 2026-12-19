@@ -124,6 +124,19 @@ fn encode_packet(pkt: &Packet, compression: Option<i32>) -> Vec<u8> {
     }
 }
 
+fn ulyanovsk_time_of_day() -> i64 {
+    // UTC+4 (Ulyanovsk)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let local = ((now + 4 * 3600) % 86400 + 86400) % 86400;
+    let hours = local / 3600;
+    let minutes = (local % 3600) / 60;
+    let seconds = local % 60;
+    ((hours * 1000 + minutes * 1000 / 60 + seconds * 1000 / 3600) - 6000 + 24000) % 24000
+}
+
 fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: Option<i32>, entity_id: i32) -> std::io::Result<(f64, f64, f64)> {
     let mut world = if flat { World::new_flat("Ferric", seed, 0) } else { World::new("Ferric", seed, 0) };
     for cx in -2..=2 {
@@ -178,7 +191,7 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: O
 
     // chunks are sent by main after login message is processed
 
-    let time = Packet::TimeUpdate { world_age: 0, time_of_day: 1000 };
+    let time = Packet::TimeUpdate { world_age: 0, time_of_day: ulyanovsk_time_of_day() };
     w.write_all(&encode_packet(&time, compression))?;
 
     let welcome = Packet::Chat { message: "{\"text\":\"ferric 1.12.2: connected\"}".into(), position: 0 };
@@ -439,7 +452,7 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, o
             if last_keepalive_sent.elapsed() >= Duration::from_secs(5) {
                 let ka = Packet::KeepAlive { id: keepalive_id };
                 stream.write_all(&encode_packet(&ka, compression))?;
-                let time = Packet::TimeUpdate { world_age: (keepalive_id as i64) * 100, time_of_day: 1000 };
+                let time = Packet::TimeUpdate { world_age: (keepalive_id as i64) * 100, time_of_day: ulyanovsk_time_of_day() };
                 stream.write_all(&encode_packet(&time, compression))?;
                 keepalive_id = keepalive_id.wrapping_add(1);
                 last_keepalive_sent = std::time::Instant::now();

@@ -460,23 +460,30 @@ pub fn encode_chunk_section(blocks: &[u16; 4096]) -> Vec<u8> {
 
 pub fn encode_chunk_section_with_light(blocks: &[u16; 4096], block_light: &[u8; 2048], sky_light: &[u8; 2048]) -> Vec<u8> {
     let mut out = Vec::new();
-    let bits_per_block: u8 = 13;
-    out.push(bits_per_block);
-    // palette length = 0 (direct)
+    let bits_per_block: usize = 13;
+    out.push(bits_per_block as u8);
+    // palette length = 0 (direct/global palette)
     encode_varint(0, &mut out);
-    // data array: longs
-    let entries_per_long = 64 / bits_per_block as usize; // 4
-    let long_count = (4096 + entries_per_long - 1) / entries_per_long; // 1024
+
+    // 1.12.2 BitArray: dense packing, values may cross long boundaries.
+    let total_bits = 4096 * bits_per_block;
+    let long_count = (total_bits + 63) / 64; // ceil
     encode_varint(long_count as i32, &mut out);
+    let mut data = vec![0u64; long_count];
     let mask: u64 = (1u64 << bits_per_block) - 1;
-    for i in 0..long_count {
-        let mut v: u64 = 0;
-        for j in 0..entries_per_long {
-            let idx = i * entries_per_long + j;
-            if idx >= 4096 { break; }
-            let state = (blocks[idx] as u64) & mask;
-            v |= state << (j * bits_per_block as usize);
+    for idx in 0..4096usize {
+        let value = (blocks[idx] as u64) & mask;
+        let bit_index = idx * bits_per_block;
+        let start_long = bit_index / 64;
+        let end_long = ((idx + 1) * bits_per_block - 1) / 64;
+        let bit_offset = bit_index % 64;
+        data[start_long] |= value << bit_offset;
+        if start_long != end_long {
+            let written = 64 - bit_offset;
+            data[end_long] |= value >> written;
         }
+    }
+    for v in data {
         out.extend_from_slice(&v.to_be_bytes());
     }
     // block light (4 bits per block) = 2048 bytes
