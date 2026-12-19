@@ -153,6 +153,24 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: O
     };
     w.write_all(&encode_packet(&join, compression))?;
 
+    let brand_name = "Ferric";
+    let mut b = Vec::new();
+    encode_varint(brand_name.len() as i32, &mut b);
+    b.extend_from_slice(brand_name.as_bytes());
+    let brand_pkt = Packet::PluginMessage { channel: "MC|Brand".into(), data: b };
+    w.write_all(&encode_packet(&brand_pkt, compression))?;
+
+    let spawn = Packet::SpawnPosition { x: 8, y: spawn_y, z: 8 };
+    w.write_all(&encode_packet(&spawn, compression))?;
+
+    let abilities = Packet::PlayerAbilities { flags: 0x0D, fly_speed: 0.05, fov_modifier: 0.1 };
+    w.write_all(&encode_packet(&abilities, compression))?;
+
+    let pos = Packet::PlayerPositionAndLook {
+        x: spawn_x, y: spawn_y_f, z: spawn_z, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 1,
+    };
+    w.write_all(&encode_packet(&pos, compression))?;
+
     for cx in -2..=2 {
         for cz in -2..=2 {
             let (sections, biomes) = chunk_to_network(world.chunk(cx, cz).unwrap());
@@ -166,31 +184,14 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: O
         }
     }
 
-    let spawn = Packet::SpawnPosition { x: 8, y: spawn_y, z: 8 };
-    w.write_all(&encode_packet(&spawn, compression))?;
-
-    let abilities = Packet::PlayerAbilities { flags: 0, fly_speed: 0.05, fov_modifier: 0.1 };
-    w.write_all(&encode_packet(&abilities, compression))?;
-
     let time = Packet::TimeUpdate { world_age: 0, time_of_day: 1000 };
     w.write_all(&encode_packet(&time, compression))?;
-
-    let brand_name = "Ferric";
-    let mut b = Vec::new();
-    encode_varint(brand_name.len() as i32, &mut b);
-    b.extend_from_slice(brand_name.as_bytes());
-    let brand_pkt = Packet::PluginMessage { channel: "MC|Brand".into(), data: b };
-    w.write_all(&encode_packet(&brand_pkt, compression))?;
 
     let welcome = Packet::Chat { message: "{\"text\":\"ferric 1.12.2: connected\"}".into(), position: 0 };
     w.write_all(&encode_packet(&welcome, compression))?;
     let rust_msg = Packet::Chat { message: "{\"text\":\"this server running on rust\"}".into(), position: 0 };
     w.write_all(&encode_packet(&rust_msg, compression))?;
 
-    let pos = Packet::PlayerPositionAndLook {
-        x: spawn_x, y: spawn_y_f, z: spawn_z, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 1,
-    };
-    w.write_all(&encode_packet(&pos, compression))?;
     Ok((spawn_x, spawn_y_f, spawn_z))
 }
 
