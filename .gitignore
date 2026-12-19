@@ -1,0 +1,8 @@
+/target
+/reference
+/tools/*.jar
+*.class
+.DS_Store
+*.so
+*.dll
+*.dylib

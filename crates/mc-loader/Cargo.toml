@@ -1,0 +1,11 @@
+[package]
+name = "mc-loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mc-api.workspace = true
+mc-core.workspace = true
+libloading.workspace = true
+thiserror.workspace = true

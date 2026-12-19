@@ -1,0 +1,11 @@
+[package]
+name = "example-mod"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mc-api = { path = "../../crates/mc-api" }

@@ -1,0 +1,11 @@
+[package]
+name = "mc-jar-inspect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zip.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+thiserror.workspace = true

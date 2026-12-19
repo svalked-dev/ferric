@@ -1,0 +1,14 @@
+[package]
+name = "mc-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mc-api.workspace = true
+mc-core.workspace = true
+mc-world.workspace = true
+mc-loader.workspace = true
+mc-protocol.workspace = true
+mc-java-bridge = { path = "../mc-java-bridge" }
+clap.workspace = true
