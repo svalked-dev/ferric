@@ -182,9 +182,9 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, compression: Option<i32>, 
     let brand_pkt = Packet::PluginMessage { channel: "MC|Brand".into(), data: b };
     w.write_all(&encode_packet(&brand_pkt, compression))?;
 
-    let welcome = Packet::Chat { message: "{\"text\":\"ferric 1.12.2: connected\"}".into() };
+    let welcome = Packet::Chat { message: "{\"text\":\"ferric 1.12.2: connected\"}".into(), position: 0 };
     w.write_all(&encode_packet(&welcome, compression))?;
-    let rust_msg = Packet::Chat { message: "{\"text\":\"this server running on rust\"}".into() };
+    let rust_msg = Packet::Chat { message: "{\"text\":\"this server running on rust\"}".into(), position: 0 };
     w.write_all(&encode_packet(&rust_msg, compression))?;
 
     let pos = Packet::PlayerPositionAndLook {

@@ -256,7 +256,7 @@ fn main() {
                     println!("[chat] <{name}> {message}");
                     let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
                     let json = format!("{{\"text\":\"<{}> {}\"}}", name, escaped);
-                    broadcast(&players, &Packet::Chat { message: json }, None);
+                    broadcast(&players, &Packet::Chat { message: json, position: 0 }, None);
                 }
                 net::NetMessage::Move { name, x, y, z, yaw, pitch, on_ground, position_changed, look_changed } => {
                     let mut updates: Vec<Packet> = Vec::new();

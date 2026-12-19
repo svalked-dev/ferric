@@ -150,7 +150,7 @@ pub enum Packet {
     PlayerAbilities { flags: u8, fly_speed: f32, fov_modifier: f32 },
     PlayerPositionAndLook { x: f64, y: f64, z: f64, yaw: f32, pitch: f32, flags: u8, teleport_id: i32 },
     KeepAlive { id: i32 },
-    Chat { message: String },
+    Chat { message: String, position: u8 },
     TimeUpdate { world_age: i64, time_of_day: i64 },
     BlockChange { x: i32, y: i32, z: i32, block_state_id: i32 },
     Disconnect { reason: String },
@@ -236,7 +236,7 @@ impl Packet {
                 w.f64(*x).f64(*y).f64(*z).f32(*yaw).f32(*pitch).u8(*flags).varint(*teleport_id);
             }
             Packet::KeepAlive { id } => { w.varint(*id); }
-            Packet::Chat { message } => { w.string(message); }
+            Packet::Chat { message, position } => { w.string(message).u8(*position); }
             Packet::TimeUpdate { world_age, time_of_day } => { w.i64(*world_age).i64(*time_of_day); }
             Packet::BlockChange { x, y, z, block_state_id } => {
                 let v: i64 = ((*x as i64 & 0x3FFFFFF) << 38) | ((*y as i64 & 0xFFF) << 26) | (*z as i64 & 0x3FFFFFF);
