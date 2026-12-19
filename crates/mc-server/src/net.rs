@@ -157,7 +157,7 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: O
 
     let join = Packet::JoinGame {
         entity_id,
-        gamemode: 1, // creative
+        gamemode: 0, // survival
         dimension: 0,
         difficulty: 1,
         max_players: 20,
