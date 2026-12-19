@@ -1,5 +1,6 @@
 //! Головной сервер Ferric 1.12.2: тик-цикл 20 TPS + загрузчик нативных модов.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,7 @@ struct Player {
     pitch: f32,
     on_ground: bool,
     reply: std::sync::mpsc::Sender<Vec<u8>>,
+    sent_chunks: HashSet<(i32, i32)>,
 }
 
 fn angle_byte(deg: f32) -> u8 {
@@ -76,6 +78,69 @@ fn broadcast(players: &[Player], pkt: &Packet, except: Option<&str>) {
     for p in players {
         if except.map(|n| n == p.name).unwrap_or(false) { continue; }
         let _ = p.reply.send(frame.clone());
+    }
+}
+
+fn chunk_to_network(chunk: &mc_core::Chunk) -> ([Option<[u16; 4096]>; 16], [u8; 256]) {
+    let mut sections: [Option<[u16; 4096]>; 16] = std::array::from_fn(|_| None);
+    for sy in 0..16usize {
+        let y0 = (sy as i32) * 16;
+        let mut any = false;
+        let mut sec = [0u16; 4096];
+        for y in 0..16i32 {
+            for z in 0..16i32 {
+                for x in 0..16i32 {
+                    let st = chunk.get_state(x, y0 + y, z);
+                    let v = ((st.block as u16) << 4) | ((st.meta as u16) & 0xF);
+                    if v != 0 { any = true; }
+                    sec[(y as usize) * 256 + (z as usize) * 16 + (x as usize)] = v;
+                }
+            }
+        }
+        if any { sections[sy] = Some(sec); }
+    }
+    let mut biomes = [1u8; 256];
+    biomes.copy_from_slice(&chunk.biomes);
+    (sections, biomes)
+}
+
+fn encode_chunk_packet(cx: i32, cz: i32, world: &mut World) -> Vec<u8> {
+    world.generate_chunk(cx, cz);
+    let (sections, biomes) = chunk_to_network(world.chunk(cx, cz).unwrap());
+    let raw = mc_protocol::encode_chunk_data_packet(cx, cz, true, &sections, &biomes);
+    // reframe with compression (threshold 256)
+    // raw is [VarInt len][VarInt id][body]
+    let mut pos = 0usize;
+    let len = mc_protocol::decode_varint(&raw, &mut pos).unwrap_or(0) as usize;
+    let inner = &raw[pos..pos+len]; // id+body
+    // compress inner
+    let (data_length, data) = if inner.len() >= 256 {
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        use std::io::Write as _;
+        let _ = enc.write_all(inner);
+        let compressed = enc.finish().unwrap_or_else(|_| inner.to_vec());
+        (inner.len() as i32, compressed)
+    } else {
+        (0i32, inner.to_vec())
+    };
+    let payload_len = mc_protocol::varint_len(data_length) + data.len();
+    let mut out = Vec::with_capacity(mc_protocol::varint_len(payload_len as i32) + payload_len);
+    mc_protocol::encode_varint(payload_len as i32, &mut out);
+    mc_protocol::encode_varint(data_length, &mut out);
+    out.extend_from_slice(&data);
+    out
+}
+
+fn send_chunks_around(player: &mut Player, world: &mut World, radius: i32) {
+    let pcx = (player.x.floor() as i32).div_euclid(16);
+    let pcz = (player.z.floor() as i32).div_euclid(16);
+    for cx in (pcx - radius)..=(pcx + radius) {
+        for cz in (pcz - radius)..=(pcz + radius) {
+            if player.sent_chunks.insert((cx, cz)) {
+                let pkt = encode_chunk_packet(cx, cz, world);
+                let _ = player.reply.send(pkt);
+            }
+        }
     }
 }
 
@@ -169,7 +234,13 @@ fn main() {
                     };
                     broadcast(&players, &spawn_new, None);
 
-                    players.push(Player { entity_id, name, uuid, x, y, z, yaw: 0.0, pitch: 0.0, on_ground: false, reply });
+                    let mut player = Player { entity_id, name, uuid, x, y, z, yaw: 0.0, pitch: 0.0, on_ground: false, reply, sent_chunks: HashSet::new() };
+                    // mark spawn chunks already sent by net join sequence
+                    let pcx = (x.floor() as i32).div_euclid(16);
+                    let pcz = (z.floor() as i32).div_euclid(16);
+                    for cx in -2..=2 { for cz in -2..=2 { player.sent_chunks.insert((cx, cz)); } }
+                    send_chunks_around(&mut player, &mut host.world, 4);
+                    players.push(player);
                 }
                 net::NetMessage::Chat { name, message } => {
                     println!("[chat] <{name}> {message}");
@@ -216,6 +287,11 @@ fn main() {
                     for pkt in &updates { broadcast(&players, pkt, Some(&name)); }
                     if let Some((entity_id, yaw_b)) = head_yaw {
                         broadcast(&players, &Packet::EntityHeadLook { entity_id, yaw: yaw_b }, Some(&name));
+                    }
+                    if position_changed {
+                        if let Some(p) = players.iter_mut().find(|p| p.name == name) {
+                            send_chunks_around(p, &mut host.world, 4);
+                        }
                     }
                 }
                 net::NetMessage::Dig { name: _, x, y, z, status } => {
