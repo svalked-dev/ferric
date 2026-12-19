@@ -184,6 +184,19 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: O
     let held = Packet::HeldItemChange { slot: 0 };
     w.write_all(&encode_packet(&held, compression))?;
 
+    // starter items
+    let items: [(i16, i16, u8, i16); 5] = [
+        (36, 1, 64, 0),   // stone
+        (37, 3, 64, 0),   // dirt
+        (38, 17, 64, 0),  // log
+        (39, 278, 1, 0),  // diamond pickaxe
+        (40, 297, 16, 0), // bread
+    ];
+    for (slot, item_id, count, damage) in items {
+        let pkt = Packet::SetSlot { window_id: 0, slot, item_id, count, damage };
+        w.write_all(&encode_packet(&pkt, compression))?;
+    }
+
     let pos = Packet::PlayerPositionAndLook {
         x: spawn_x, y: spawn_y_f, z: spawn_z, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 1,
     };

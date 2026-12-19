@@ -172,6 +172,7 @@ pub enum Packet {
     UnloadChunk { chunk_x: i32, chunk_z: i32 },
     UpdateHealth { health: f32, food: i32, saturation: f32 },
     HeldItemChange { slot: u8 },
+    SetSlot { window_id: u8, slot: i16, item_id: i16, count: u8, damage: i16 },
 }
 
 impl Packet {
@@ -209,6 +210,7 @@ impl Packet {
             Packet::UnloadChunk { .. } => 0x1D,
             Packet::UpdateHealth { .. } => 0x41,
             Packet::HeldItemChange { .. } => 0x3A,
+            Packet::SetSlot { .. } => 0x16,
         }
     }
 
@@ -316,6 +318,17 @@ impl Packet {
             }
             Packet::HeldItemChange { slot } => {
                 w.u8(*slot);
+            }
+            Packet::SetSlot { window_id, slot, item_id, count, damage } => {
+                w.u8(*window_id);
+                w.i16(*slot);
+                w.i16(*item_id);
+                if *item_id >= 0 {
+                    w.u8(*count);
+                    w.i16(*damage);
+                    // no NBT
+                    w.u8(0);
+                }
             }
         }
         w.buf
