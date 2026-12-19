@@ -170,6 +170,8 @@ pub enum Packet {
     EntityHeadLook { entity_id: i32, yaw: u8 },
     DestroyEntities { entity_ids: Vec<i32> },
     UnloadChunk { chunk_x: i32, chunk_z: i32 },
+    UpdateHealth { health: f32, food: i32, saturation: f32 },
+    HeldItemChange { slot: u8 },
 }
 
 impl Packet {
@@ -205,6 +207,8 @@ impl Packet {
             Packet::EntityHeadLook { .. } => 0x36,
             Packet::DestroyEntities { .. } => 0x32,
             Packet::UnloadChunk { .. } => 0x1D,
+            Packet::UpdateHealth { .. } => 0x41,
+            Packet::HeldItemChange { .. } => 0x3A,
         }
     }
 
@@ -306,6 +310,12 @@ impl Packet {
             }
             Packet::UnloadChunk { chunk_x, chunk_z } => {
                 w.i32(*chunk_x).i32(*chunk_z);
+            }
+            Packet::UpdateHealth { health, food, saturation } => {
+                w.f32(*health).varint(*food).f32(*saturation);
+            }
+            Packet::HeldItemChange { slot } => {
+                w.u8(*slot);
             }
         }
         w.buf

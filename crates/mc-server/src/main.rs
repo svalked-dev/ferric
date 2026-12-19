@@ -248,10 +248,6 @@ fn main() {
                     broadcast(&players, &spawn_new, None);
 
                     let mut player = Player { entity_id, name, uuid, x, y, z, yaw: 0.0, pitch: 0.0, on_ground: false, reply, sent_chunks: HashSet::new() };
-                    // mark spawn chunks already sent by net join sequence
-                    let pcx = (x.floor() as i32).div_euclid(16);
-                    let pcz = (z.floor() as i32).div_euclid(16);
-                    for cx in -2..=2 { for cz in -2..=2 { player.sent_chunks.insert((cx, cz)); } }
                     send_chunks_around(&mut player, &mut host.world, 4);
                     players.push(player);
                 }

@@ -166,23 +166,17 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: O
     let abilities = Packet::PlayerAbilities { flags: 0x0D, fly_speed: 0.05, fov_modifier: 0.1 };
     w.write_all(&encode_packet(&abilities, compression))?;
 
+    let health = Packet::UpdateHealth { health: 20.0, food: 20, saturation: 5.0 };
+    w.write_all(&encode_packet(&health, compression))?;
+    let held = Packet::HeldItemChange { slot: 0 };
+    w.write_all(&encode_packet(&held, compression))?;
+
     let pos = Packet::PlayerPositionAndLook {
         x: spawn_x, y: spawn_y_f, z: spawn_z, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 1,
     };
     w.write_all(&encode_packet(&pos, compression))?;
 
-    for cx in -2..=2 {
-        for cz in -2..=2 {
-            let (sections, biomes) = chunk_to_network(world.chunk(cx, cz).unwrap());
-            let pkt = mc_protocol::encode_chunk_data_packet(cx, cz, true, &sections, &biomes);
-            // chunk packet is already framed uncompressed; reframe if compression is on
-            if let Some(th) = compression {
-                w.write_all(&reframe_raw_compressed(&pkt, th)?)?;
-            } else {
-                w.write_all(&pkt)?;
-            }
-        }
-    }
+    // chunks are sent by main after login message is processed
 
     let time = Packet::TimeUpdate { world_age: 0, time_of_day: 1000 };
     w.write_all(&encode_packet(&time, compression))?;
@@ -271,7 +265,7 @@ pub fn spawn_listener(addr: &str, max_players: u16, seed: u64, flat: bool, tx: m
 enum ConnState { Handshake, Status, Login, Play }
 
 fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, online: Arc<AtomicUsize>, tx: &mpsc::Sender<NetMessage>) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
     let peer = stream.peer_addr()?;
     let mut fr = FrameReader::new();
     let mut state = ConnState::Handshake;
