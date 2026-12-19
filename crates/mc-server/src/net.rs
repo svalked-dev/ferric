@@ -275,7 +275,8 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<A
     let mut fr = FrameReader::new();
     let mut state = ConnState::Handshake;
     let mut saw_ping_pong = false;
-    let mut last_keepalive = std::time::Instant::now();
+    let mut last_keepalive_sent = std::time::Instant::now();
+    let mut last_keepalive_ack = std::time::Instant::now();
     let mut keepalive_id: i32 = 1;
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
     let mut compression: Option<i32> = None;
@@ -350,7 +351,9 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<A
                     println!("[net] {} login as \"{}\" uuid {} (play)", peer, name, uuid);
                 }
                 (ConnState::Play, 0x00) => { /* Teleport Confirm */ }
-                (ConnState::Play, 0x0B) => { /* KeepAlive serverbound */ }
+                (ConnState::Play, 0x0B) => {
+                    last_keepalive_ack = std::time::Instant::now();
+                }
                 (ConnState::Play, 0x02) => {
                     let mut r = mc_protocol::Reader::new(&body);
                     if let Ok(msg) = r.string() {
@@ -428,13 +431,19 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, online: Arc<A
         }
 
         if saw_ping_pong { break; }
-        if state == ConnState::Play && last_keepalive.elapsed() >= Duration::from_secs(5) {
-            let ka = Packet::KeepAlive { id: keepalive_id };
-            stream.write_all(&encode_packet(&ka, compression))?;
-            let time = Packet::TimeUpdate { world_age: (keepalive_id as i64) * 100, time_of_day: 1000 };
-            stream.write_all(&encode_packet(&time, compression))?;
-            keepalive_id = keepalive_id.wrapping_add(1);
-            last_keepalive = std::time::Instant::now();
+        if state == ConnState::Play {
+            if last_keepalive_ack.elapsed() >= Duration::from_secs(30) {
+                println!("[net] {} keepalive timeout", peer);
+                break;
+            }
+            if last_keepalive_sent.elapsed() >= Duration::from_secs(5) {
+                let ka = Packet::KeepAlive { id: keepalive_id };
+                stream.write_all(&encode_packet(&ka, compression))?;
+                let time = Packet::TimeUpdate { world_age: (keepalive_id as i64) * 100, time_of_day: 1000 };
+                stream.write_all(&encode_packet(&time, compression))?;
+                keepalive_id = keepalive_id.wrapping_add(1);
+                last_keepalive_sent = std::time::Instant::now();
+            }
         }
         while let Ok(frame) = out_rx.try_recv() {
             stream.write_all(&frame)?;
