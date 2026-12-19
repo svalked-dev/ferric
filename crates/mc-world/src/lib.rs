@@ -205,7 +205,7 @@ impl RegionFile {
         if self.data.len() < start + needed * SECTOR {
             self.data.resize(start + needed * SECTOR, 0);
         }
-        for i in 0..body.len() { self.data[start + i] = body[i]; }
+        self.data[start..start + body.len()].copy_from_slice(&body);
         // если новое место короче старого — за нулить хвост
         if needed < old_count {
             for i in start + needed * SECTOR .. start + old_count * SECTOR {

@@ -14,8 +14,8 @@ pub enum NetMessage {
     Login { name: String, uuid: String, entity_id: i32, x: f64, y: f64, z: f64, reply: mpsc::Sender<Vec<u8>> },
     Chat { name: String, message: String },
     Move { name: String, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool, position_changed: bool, look_changed: bool },
-    Dig { name: String, x: i32, y: i32, z: i32, status: i32 },
-    Place { name: String, x: i32, y: i32, z: i32, face: i32 },
+    Dig { x: i32, y: i32, z: i32, status: i32 },
+    Place { x: i32, y: i32, z: i32, face: i32 },
     Disconnected { name: String },
 }
 
@@ -215,51 +215,6 @@ fn send_join_sequence<W: Write>(w: &mut W, seed: u64, flat: bool, compression: O
     Ok((spawn_x, spawn_y_f, spawn_z))
 }
 
-/// Reframe an already-framed uncompressed packet into compressed framing.
-fn reframe_raw_compressed(raw_framed: &[u8], threshold: i32) -> std::io::Result<Vec<u8>> {
-    let mut pos = 0;
-    let len = decode_varint(raw_framed, &mut pos).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))? as usize;
-    let end = pos + len;
-    let inner = &raw_framed[pos..end]; // id + body
-    let (data_length, data) = if inner.len() >= threshold as usize {
-        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        use std::io::Write as _;
-        enc.write_all(inner)?;
-        let compressed = enc.finish()?;
-        (inner.len() as i32, compressed)
-    } else {
-        (0i32, inner.to_vec())
-    };
-    let payload_len = varint_len(data_length) + data.len();
-    let mut out = Vec::with_capacity(varint_len(payload_len as i32) + payload_len);
-    encode_varint(payload_len as i32, &mut out);
-    encode_varint(data_length, &mut out);
-    out.extend_from_slice(&data);
-    Ok(out)
-}
-
-fn chunk_to_network(chunk: &mc_core::Chunk) -> ([Option<[u16; 4096]>; 16], [u8; 256]) {
-    let mut sections: [Option<[u16; 4096]>; 16] = std::array::from_fn(|_| None);
-    for sy in 0..16usize {
-        let y0 = (sy as i32) * 16;
-        let mut any = false;
-        let mut sec = [0u16; 4096];
-        for y in 0..16i32 {
-            for z in 0..16i32 {
-                for x in 0..16i32 {
-                    let st = chunk.get_state(x, y0 + y, z);
-                    let v = ((st.block as u16) << 4) | ((st.meta as u16) & 0xF);
-                    if v != 0 { any = true; }
-                    sec[(y as usize) * 256 + (z as usize) * 16 + (x as usize)] = v;
-                }
-            }
-        }
-        if any { sections[sy] = Some(sec); }
-    }
-    let mut biomes = [1u8; 256];
-    biomes.copy_from_slice(&chunk.biomes);
-    (sections, biomes)
-}
 
 static NEXT_ENTITY_ID: AtomicI32 = AtomicI32::new(2);
 
@@ -308,7 +263,7 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, o
     let mut pos_z = 8.5f64;
     let mut yaw = 0.0f32;
     let mut pitch = 0.0f32;
-    let mut on_ground = false;
+    let mut on_ground: bool;
 
     loop {
         let mut tmp = [0u8; 4096];
@@ -432,9 +387,7 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, o
                     let mut r = mc_protocol::Reader::new(&body);
                     if let (Ok(status), Ok(pos), Ok(_face)) = (r.varint(), r.i64(), r.u8()) {
                         let (x, y, z) = decode_position(pos);
-                        if let Some(name) = &player_name {
-                            let _ = tx.send(NetMessage::Dig { name: name.clone(), x, y, z, status });
-                        }
+                        let _ = tx.send(NetMessage::Dig { x, y, z, status });
                     }
                 }
                 (ConnState::Play, 0x1F) => {
@@ -442,9 +395,7 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, o
                     if let (Ok(pos), Ok(face), Ok(_hand), Ok(_cx), Ok(_cy), Ok(_cz)) =
                         (r.i64(), r.varint(), r.varint(), r.f32(), r.f32(), r.f32()) {
                         let (x, y, z) = decode_position(pos);
-                        if let Some(name) = &player_name {
-                            let _ = tx.send(NetMessage::Place { name: name.clone(), x, y, z, face });
-                        }
+                        let _ = tx.send(NetMessage::Place { x, y, z, face });
                     }
                 }
                 (ConnState::Play, _id) => {
@@ -465,7 +416,7 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, o
             if last_keepalive_sent.elapsed() >= Duration::from_secs(5) {
                 let ka = Packet::KeepAlive { id: keepalive_id };
                 stream.write_all(&encode_packet(&ka, compression))?;
-                let time = Packet::TimeUpdate { world_age: (keepalive_id as i64) * 100, time_of_day: ulyanovsk_time_of_day() };
+                let time = Packet::TimeUpdate { world_age: keepalive_id * 100, time_of_day: ulyanovsk_time_of_day() };
                 stream.write_all(&encode_packet(&time, compression))?;
                 keepalive_id = keepalive_id.wrapping_add(1);
                 last_keepalive_sent = std::time::Instant::now();

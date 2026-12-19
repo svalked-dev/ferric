@@ -47,7 +47,8 @@ impl BlockState {
 /// начиная с 256+ или через `register_block` загрузчика.
 pub fn vanilla_blocks() -> Registry<Block> {
     let mut r = Registry::new();
-    let defs: &[(u16, &str, f32, f32, u8, bool, bool, bool)] = &[
+    type BlockDef = (u16, &'static str, f32, f32, u8, bool, bool, bool);
+    let defs: &[BlockDef] = &[
         (0, "air", 0.0, 0.0, 0, false, false, false),
         (1, "stone", 1.5, 6.0, 0, true, true, false),
         (2, "grass", 0.6, 0.6, 0, true, true, false),

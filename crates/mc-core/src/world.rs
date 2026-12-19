@@ -57,6 +57,15 @@ pub struct World {
     next_entity_id: i32,
 }
 
+struct OreVein {
+    lx: i32,
+    y: i32,
+    lz: i32,
+    ore: u16,
+    size: usize,
+    seed: u64,
+}
+
 /// Аналог `MathHelper.floor` — корректный для отрицательных координат.
 #[inline]
 pub fn floor_div(v: i32, d: i32) -> i32 {
@@ -191,10 +200,10 @@ impl World {
                 // Простая декорация: высокая трава на части блоков травы.
                 if h >= 63 {
                     let deco = tree_hash(wx, wz, self.seed ^ 0xDEC0);
-                    if deco % 5 == 0 {
+                    if deco.is_multiple_of(5) {
                         // tallgrass (id 31, meta 1) — ставим как блок над травой
                         chunk.set_state(lx as i32, h + 1, lz as i32, BlockState::new(31, 1));
-                    } else if deco % 17 == 0 {
+                    } else if deco.is_multiple_of(17) {
                         // yellow flower (id 37)
                         chunk.set_state(lx as i32, h + 1, lz as i32, BlockState::of(37));
                     }
@@ -217,7 +226,7 @@ impl World {
                             if dx == 0 && dz == 0 { continue; }
                             let bx = lx as i32 + dx;
                             let bz = lz as i32 + dz;
-                            if bx >= 0 && bx < 16 && bz >= 0 && bz < 16 && h - 1 > 0 {
+                            if (0..16).contains(&bx) && (0..16).contains(&bz) && h - 1 > 0 {
                                 chunk.set_state(bx, h - 1, bz, BlockState::of(18));
                             }
                         }
@@ -251,21 +260,21 @@ impl World {
                 let lz = ((h >> 4) & 0xF) as i32;
                 let range = (max_y - min_y).max(1) as u64;
                 let y = min_y + ((h >> 8) % range) as i32;
-                self.place_vein(chunk, lx, y, lz, ore, vein, h >> 16);
+                self.place_vein(chunk, OreVein { lx, y, lz, ore, size: vein, seed: h >> 16 });
             }
         }
     }
 
-    fn place_vein(&self, chunk: &mut Chunk, lx: i32, y: i32, lz: i32, ore: u16, vein: usize, seed: u64) {
-        for n in 0..vein {
-            let h = mix64(seed ^ (n as u64).wrapping_mul(0x9E3779B97F4A7C15));
+    fn place_vein(&self, chunk: &mut Chunk, vein: OreVein) {
+        for n in 0..vein.size {
+            let h = mix64(vein.seed ^ (n as u64).wrapping_mul(0x9E3779B97F4A7C15));
             let dx = ((h & 3) as i32) - 1;
             let dy = (((h >> 2) & 3) as i32) - 1;
             let dz = (((h >> 4) & 3) as i32) - 1;
-            let (x, yy, z) = (lx + dx, y + dy, lz + dz);
-            if x < 0 || x >= 16 || z < 0 || z >= 16 || yy <= 0 || yy >= 256 { continue; }
+            let (x, yy, z) = (vein.lx + dx, vein.y + dy, vein.lz + dz);
+            if !(0..16).contains(&x) || !(0..16).contains(&z) || !(1..256).contains(&yy) { continue; }
             if chunk.get_block(x, yy, z) == 1 { // stone only
-                chunk.set_block(x, yy, z, ore);
+                chunk.set_block(x, yy, z, vein.ore);
             }
         }
     }
@@ -285,7 +294,7 @@ impl World {
                 for dx in -r..=r { for dy in -r..=r { for dz in -r..=r {
                     if dx*dx + dy*dy + dz*dz > r*r + 1 { continue; }
                     let (bx, by, bz) = (x + dx, y + dy, z + dz);
-                    if bx < 0 || bx >= 16 || bz < 0 || bz >= 16 || by <= 0 || by >= 128 { continue; }
+                    if !(0..16).contains(&bx) || !(0..16).contains(&bz) || !(1..128).contains(&by) { continue; }
                     let id = chunk.get_block(bx, by, bz);
                     if matches!(id, 1 | 2 | 3 | 13 | 16 | 15 | 14 | 56 | 73 | 21) {
                         chunk.set_block(bx, by, bz, 0);
@@ -408,7 +417,7 @@ mod tests {
         assert_eq!(w.block(0, 0, 0), 7);
         // поверхность из value-noise: высота должна быть разной, но в пределах clamp
         for lx in 0..16 { for lz in 0..16 {
-            let top = w.chunk(0, 0).unwrap().get_state(lx as i32, 70, lz as i32);
+            let top = w.chunk(0, 0).unwrap().get_state(lx, 70, lz);
             assert!(top.is_air() || top.block == 9 || top.block == 2 || top.block == 3 || top.block == 1);
         }}
         // bedrock всегда на y=0, под топ слоёв — камень/земля/руда
@@ -433,7 +442,7 @@ mod tests {
         let mut leaves = 0;
         for lx in 0..16 { for lz in 0..16 {
             for y in 0..256usize {
-                let st = c.get_state(lx as i32, y as i32, lz as i32);
+                let st = c.get_state(lx, y as i32, lz);
                 if st.block == 17 { logs += 1; }
                 if st.block == 18 { leaves += 1; }
             }

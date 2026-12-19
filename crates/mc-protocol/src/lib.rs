@@ -122,6 +122,12 @@ impl Writer {
     }
 }
 
+impl Default for Writer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Parse "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" into (mostSigBits, leastSigBits).
 pub fn uuid_to_longs(uuid: &str) -> (i64, i64) {
     let hex: String = uuid.chars().filter(|c| *c != '-').collect();
@@ -480,12 +486,12 @@ pub fn encode_chunk_section_with_light(blocks: &[u16; 4096], block_light: &[u8; 
 
     // 1.12.2 BitArray: dense packing, values may cross long boundaries.
     let total_bits = 4096 * bits_per_block;
-    let long_count = (total_bits + 63) / 64; // ceil
+    let long_count = total_bits.div_ceil(64);
     encode_varint(long_count as i32, &mut out);
     let mut data = vec![0u64; long_count];
     let mask: u64 = (1u64 << bits_per_block) - 1;
-    for idx in 0..4096usize {
-        let value = (blocks[idx] as u64) & mask;
+    for (idx, &block) in blocks.iter().enumerate().take(4096) {
+        let value = (block as u64) & mask;
         let bit_index = idx * bits_per_block;
         let start_long = bit_index / 64;
         let end_long = ((idx + 1) * bits_per_block - 1) / 64;
@@ -595,7 +601,7 @@ mod tests {
         let pkt = Packet::ChatServerbound { message: "hi".into() };
         let threshold = 256;
         let framed = pkt.encode_framed_compressed(threshold);
-        let (id, body, consumed) = decode_frame_parts(&framed, Some(threshold)).unwrap();
+        let (id, _body, consumed) = decode_frame_parts(&framed, Some(threshold)).unwrap();
         assert_eq!(consumed, framed.len());
         assert_eq!(id, pkt.id());
         let (decoded, _) = decode_framed_with_compression(&framed, State::Play, Some(threshold)).unwrap();
@@ -614,7 +620,7 @@ mod tests {
         let msg = "x".repeat(64);
         let pkt = Packet::ChatServerbound { message: msg.clone() };
         let framed = pkt.encode_framed_compressed(threshold);
-        let (id, body, consumed) = decode_frame_parts(&framed, Some(threshold)).unwrap();
+        let (id, _body, consumed) = decode_frame_parts(&framed, Some(threshold)).unwrap();
         assert_eq!(consumed, framed.len());
         assert_eq!(id, pkt.id());
         let (decoded, _) = decode_framed_with_compression(&framed, State::Play, Some(threshold)).unwrap();

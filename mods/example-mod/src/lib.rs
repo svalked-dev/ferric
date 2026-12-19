@@ -17,12 +17,14 @@ static DESCRIPTOR: ModDescriptor = ModDescriptor {
     id: ID.as_ptr(),
     name: NAME.as_ptr(),
     version: VERSION.as_ptr(),
-    init: init,
+    init,
     on_event: Some(on_event),
     shutdown: Some(shutdown),
 };
 
 /// Точка входа, которую ищет загрузчик (`mc-api::ENTRY_SYMBOL`).
+/// # Safety
+/// Этот символ вызывается только загрузчиком с указателем на совместимый `LoaderApi`.
 #[no_mangle]
 pub unsafe extern "C" fn mc_mod_entry() -> *const ModDescriptor { &DESCRIPTOR }
 
@@ -57,7 +59,7 @@ unsafe extern "C" fn on_event(event: *const Event) -> i32 {
         EventKind::ServerStart => api.info("example_mod: сервер запущен"),
         EventKind::ServerTick => {
             let tick = event.payload.tick.tick;
-            if tick > 0 && tick % 100 == 0 {
+            if tick > 0 && tick.is_multiple_of(100) {
                 let id = BLOCK_ID.load(Ordering::SeqCst);
                 if id != 0 {
                     let y = 70 + ((tick / 100) % 5) as i32;

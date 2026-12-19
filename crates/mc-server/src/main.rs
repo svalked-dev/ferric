@@ -86,7 +86,7 @@ fn broadcast(players: &[Player], pkt: &Packet, except: Option<&str>) {
 
 fn chunk_to_network(chunk: &mc_core::Chunk) -> ([Option<[u16; 4096]>; 16], [u8; 256]) {
     let mut sections: [Option<[u16; 4096]>; 16] = std::array::from_fn(|_| None);
-    for sy in 0..16usize {
+    for (sy, section) in sections.iter_mut().enumerate() {
         let y0 = (sy as i32) * 16;
         let mut any = false;
         let mut sec = [0u16; 4096];
@@ -94,13 +94,13 @@ fn chunk_to_network(chunk: &mc_core::Chunk) -> ([Option<[u16; 4096]>; 16], [u8; 
             for z in 0..16i32 {
                 for x in 0..16i32 {
                     let st = chunk.get_state(x, y0 + y, z);
-                    let v = ((st.block as u16) << 4) | ((st.meta as u16) & 0xF);
+                    let v = (st.block << 4) | (st.meta as u16 & 0xF);
                     if v != 0 { any = true; }
                     sec[(y as usize) * 256 + (z as usize) * 16 + (x as usize)] = v;
                 }
             }
         }
-        if any { sections[sy] = Some(sec); }
+        if any { *section = Some(sec); }
     }
     let mut biomes = [1u8; 256];
     biomes.copy_from_slice(&chunk.biomes);
@@ -302,13 +302,13 @@ fn main() {
                         }
                     }
                 }
-                net::NetMessage::Dig { name: _, x, y, z, status } => {
+                net::NetMessage::Dig { x, y, z, status } => {
                     if status == 0 || status == 2 {
                         host.world.set_block_state(x, y, z, BlockState::of(0));
                         broadcast(&players, &Packet::BlockChange { x, y, z, block_state_id: 0 }, None);
                     }
                 }
-                net::NetMessage::Place { name: _, x, y, z, face } => {
+                net::NetMessage::Place { x, y, z, face } => {
                     let (dx, dy, dz) = match face {
                         0 => (0,-1,0), 1 => (0,1,0), 2 => (0,0,-1), 3 => (0,0,1), 4 => (-1,0,0), 5 => (1,0,0),
                         _ => (0,1,0),
