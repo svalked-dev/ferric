@@ -351,8 +351,11 @@ impl World {
     /// Sea level is 63 (vanilla 1.12.2 overworld).
     fn terrain_height(&self, x: i32, z: i32) -> i32 {
         let n = self.noise2(x, z);
-        // Vanilla 1.12.2: surface ≈ 63 + noise * 4.5 (clamped so oceans are ~55-62, land ~64-80+)
-        let h = 63 + (n * 18.0).round() as i32;
+        // Vanilla 1.12.2: surface height = 63 + noise * 4 (roughly)
+        // - Where noise pushes terrain < 63 → water (ocean, depth ~17-20 blocks)
+        // - Where noise pushes terrain >= 63 → land (above water)
+        // Clamp so terrain is roughly 2-128, with sea level at y=63
+        let h = 63 + (n * 16.0).round() as i32;
         h.clamp(2, 128)
     }
 
