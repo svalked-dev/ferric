@@ -15,7 +15,9 @@ pub enum NetMessage {
     Chat { name: String, message: String },
     Move { name: String, x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool, position_changed: bool, look_changed: bool },
     Dig { x: i32, y: i32, z: i32, status: i32 },
-    Place { x: i32, y: i32, z: i32, face: i32 },
+    Place { name: String, x: i32, y: i32, z: i32, face: i32 },
+    HeldItemChange { name: String, slot: i16 },
+    CreativeSetSlot { name: String, slot: i16, item_id: i16, count: u8, damage: i16 },
     Disconnected { name: String },
 }
 
@@ -390,12 +392,39 @@ fn handle_conn(mut stream: TcpStream, max_players: u16, seed: u64, flat: bool, o
                         let _ = tx.send(NetMessage::Dig { x, y, z, status });
                     }
                 }
+                (ConnState::Play, 0x1A) => {
+                    // Held Item Change (serverbound)
+                    let mut r = mc_protocol::Reader::new(&body);
+                    if let Ok(slot) = r.u16() {
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::HeldItemChange { name: name.clone(), slot: slot as i16 });
+                        }
+                    }
+                }
+                (ConnState::Play, 0x18) => {
+                    // Creative Inventory Action
+                    let mut r = mc_protocol::Reader::new(&body);
+                    if let Ok(slot) = r.u16() {
+                        let item_id = r.u16().map(|v| v as i16).unwrap_or(-1);
+                        let mut count = 0u8;
+                        let mut damage = 0i16;
+                        if item_id >= 0 {
+                            count = r.u8().unwrap_or(0);
+                            damage = r.u16().map(|v| v as i16).unwrap_or(0);
+                        }
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::CreativeSetSlot { name: name.clone(), slot: slot as i16, item_id, count, damage });
+                        }
+                    }
+                }
                 (ConnState::Play, 0x1F) => {
                     let mut r = mc_protocol::Reader::new(&body);
                     if let (Ok(pos), Ok(face), Ok(_hand), Ok(_cx), Ok(_cy), Ok(_cz)) =
                         (r.i64(), r.varint(), r.varint(), r.f32(), r.f32(), r.f32()) {
                         let (x, y, z) = decode_position(pos);
-                        let _ = tx.send(NetMessage::Place { x, y, z, face });
+                        if let Some(name) = &player_name {
+                            let _ = tx.send(NetMessage::Place { name: name.clone(), x, y, z, face });
+                        }
                     }
                 }
                 (ConnState::Play, _id) => {

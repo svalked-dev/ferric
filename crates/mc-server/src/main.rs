@@ -66,6 +66,17 @@ struct Player {
     on_ground: bool,
     reply: std::sync::mpsc::Sender<Vec<u8>>,
     sent_chunks: HashSet<(i32, i32)>,
+    selected_slot: u8, // 0-8 hotbar
+    hotbar: [Option<(i16, u8, i16)>; 9], // (item_id, count, damage)
+}
+
+fn selected_block(player: &Player) -> Option<BlockState> {
+    let slot = player.selected_slot as usize;
+    let (item_id, _count, damage) = player.hotbar.get(slot).copied().flatten()?;
+    if item_id <= 0 { return None; }
+    // simple mapping: for common blocks item id == block id, damage == meta
+    let meta = if damage >= 0 { (damage as u8) & 0x0F } else { 0 };
+    Some(BlockState::new(item_id as u16, meta))
 }
 
 fn angle_byte(deg: f32) -> u8 {
@@ -247,7 +258,14 @@ fn main() {
                     };
                     broadcast(&players, &spawn_new, None);
 
-                    let mut player = Player { entity_id, name, uuid, x, y, z, yaw: 0.0, pitch: 0.0, on_ground: false, reply, sent_chunks: HashSet::new() };
+                    let mut hotbar: [Option<(i16,u8,i16)>; 9] = [None; 9];
+                    // must match starter items in net.rs
+                    hotbar[0] = Some((1, 64, 0));   // stone
+                    hotbar[1] = Some((3, 64, 0));   // dirt
+                    hotbar[2] = Some((17, 64, 0));  // log
+                    hotbar[3] = Some((278, 1, 0));  // diamond pickaxe
+                    hotbar[4] = Some((297, 16, 0)); // bread
+                    let mut player = Player { entity_id, name, uuid, x, y, z, yaw: 0.0, pitch: 0.0, on_ground: false, reply, sent_chunks: HashSet::new(), selected_slot: 0, hotbar };
                     send_chunks_around(&mut player, &mut host.world, 4);
                     players.push(player);
                 }
@@ -309,14 +327,32 @@ fn main() {
                         broadcast(&players, &Packet::BlockChange { x, y, z, block_state_id: 0 }, None);
                     }
                 }
-                net::NetMessage::Place { x, y, z, face } => {
+                net::NetMessage::HeldItemChange { name, slot } => {
+                    if let Some(p) = players.iter_mut().find(|p| p.name == name) {
+                        if (0..=8).contains(&slot) {
+                            p.selected_slot = slot as u8;
+                        }
+                    }
+                }
+                net::NetMessage::CreativeSetSlot { name, slot, item_id, count, damage } => {
+                    if let Some(p) = players.iter_mut().find(|p| p.name == name) {
+                        // hotbar slots are 36..=44 in player inventory window (window 0)
+                        if (36..=44).contains(&slot) {
+                            let idx = (slot - 36) as usize;
+                            p.hotbar[idx] = if item_id >= 0 && count > 0 { Some((item_id, count, damage)) } else { None };
+                        }
+                    }
+                }
+                net::NetMessage::Place { name, x, y, z, face } => {
                     let (dx, dy, dz) = match face {
                         0 => (0,-1,0), 1 => (0,1,0), 2 => (0,0,-1), 3 => (0,0,1), 4 => (-1,0,0), 5 => (1,0,0),
                         _ => (0,1,0),
                     };
                     let (bx,by,bz) = (x+dx, y+dy, z+dz);
-                    host.world.set_block_state(bx, by, bz, BlockState::of(1));
-                    broadcast(&players, &Packet::BlockChange { x: bx, y: by, z: bz, block_state_id: 1 << 4 }, None);
+                    let block = players.iter().find(|p| p.name == name).and_then(selected_block).unwrap_or(BlockState::of(1));
+                    host.world.set_block_state(bx, by, bz, block);
+                    let block_state_id = ((block.block as i32) << 4) | ((block.meta as i32) & 0xF);
+                    broadcast(&players, &Packet::BlockChange { x: bx, y: by, z: bz, block_state_id }, None);
                 }
                 net::NetMessage::Disconnected { name } => {
                     if let Some(idx) = players.iter().position(|p| p.name == name) {

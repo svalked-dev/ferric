@@ -198,7 +198,7 @@ impl World {
                     chunk.set_state(lx as i32, y, lz as i32, state);
                 }
                 // Простая декорация: высокая трава на части блоков травы.
-                if h >= 60 {
+                if h >= 64 {
                     let deco = tree_hash(wx, wz, self.seed ^ 0xDEC0);
                     if deco.is_multiple_of(5) {
                         // tallgrass (id 31, meta 1) — ставим как блок над травой
@@ -208,12 +208,12 @@ impl World {
                         chunk.set_state(lx as i32, h + 1, lz as i32, BlockState::of(37));
                     }
                 }
-                for y in (h + 1)..=58 {
+                for y in (h + 1)..=63 {
                     // в нижнем мире вода, в небе в лаву
                     let block = if self.dimension == 1 { 11 } else { 9 };
                     chunk.set_state(lx as i32, y, lz as i32, BlockState::of(block));
                 }
-                let biome = if h > 60 { 1 } else { 0 };
+                let biome = if h >= 63 { 1 } else { 0 }; // 1=plains, 0=ocean
                 chunk.biomes[(lz * 16) + lx] = biome;
                 if self.has_tree(wx, wz) && h > 4 {
                     // ствол: log с y = h-1 вниз до h-4 (4 блока)
@@ -318,10 +318,11 @@ impl World {
     }
 
     /// Высота поверхности для координат (value-noise, детерминировано по seed).
+    /// Sea level is 63 (vanilla 1.12.2 overworld).
     fn terrain_height(&self, x: i32, z: i32) -> i32 {
         let n = self.noise2(x, z);
-        let h = 58 + (n * 16.0) as i32; // ~58..74
-        h.clamp(2, 68)
+        let h = 68 + (n * 18.0) as i32; // mostly above sea level
+        h.clamp(50, 96)
     }
 
     /// Классический 2D Perlin noise (deterministic по seed).
