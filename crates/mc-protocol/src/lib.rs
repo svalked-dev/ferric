@@ -154,6 +154,7 @@ pub enum Packet {
     JoinGame { entity_id: i32, gamemode: u8, dimension: i32, difficulty: u8, max_players: u8, level_type: String, reduced_debug: bool },
     SpawnPosition { x: i32, y: i32, z: i32 },
     PlayerAbilities { flags: u8, fly_speed: f32, fov_modifier: f32 },
+    ChangeGameState { reason: u8, value: f32 },
     PlayerPositionAndLook { x: f64, y: f64, z: f64, yaw: f32, pitch: f32, flags: u8, teleport_id: i32 },
     KeepAlive { id: i64 },
     Chat { message: String, position: u8 },
@@ -194,6 +195,7 @@ impl Packet {
             Packet::JoinGame { .. } => 0x23,
             Packet::SpawnPosition { .. } => 0x46,
             Packet::PlayerAbilities { .. } => 0x2C,
+            Packet::ChangeGameState { .. } => 0x1E,
             Packet::PlayerPositionAndLook { .. } => 0x2F,
             Packet::KeepAlive { .. } => 0x1F,
             Packet::Chat { .. } => 0x0F,
@@ -243,6 +245,9 @@ impl Packet {
             }
             Packet::PlayerAbilities { flags, fly_speed, fov_modifier } => {
                 w.u8(*flags).f32(*fly_speed).f32(*fov_modifier);
+            }
+            Packet::ChangeGameState { reason, value } => {
+                w.u8(*reason).f32(*value);
             }
             Packet::PlayerPositionAndLook { x, y, z, yaw, pitch, flags, teleport_id } => {
                 w.f64(*x).f64(*y).f64(*z).f32(*yaw).f32(*pitch).u8(*flags).varint(*teleport_id);

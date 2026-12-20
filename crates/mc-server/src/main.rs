@@ -272,13 +272,87 @@ fn main() {
                     send_chunks_around(&mut player, &mut host.world, 4);
                     players.push(player);
                 }
-                net::NetMessage::Chat { name, message } => {
+                                net::NetMessage::Chat { name, message } => {
                     println!("[chat] <{name}> {message}");
-                    let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
-                    let json = format!("{{\"text\":\"<{}> {}\"}}", name, escaped);
-                    broadcast(&players, &Packet::Chat { message: json, position: 0 }, None);
+                    if message.starts_with('/') {
+                        let parts: Vec<&str> = message.trim().split_whitespace().collect();
+                        let cmd = parts.get(0).copied().unwrap_or("");
+                        let send_chat = |p: &Player, text: &str| {
+                            let json = format!("{{\"text\":\"{}\"}}", text.replace('\\', "\\\\").replace('"', "\\\""));
+                            let _ = p.reply.send(encode(&Packet::Chat { message: json, position: 0 }));
+                        };
+                        match cmd {
+                            "/help" => {
+                                if let Some(p) = players.iter().find(|p| p.name == name) {
+                                    send_chat(p, "commands: /help /gamemode <0|1|survival|creative> /give <item_id> [count] [damage] /time set <value> /tp <x> <y> <z>");
+                                }
+                            }
+                            "/gamemode" => {
+                                let gm = match parts.get(1).copied() {
+                                    Some("0") | Some("survival") | Some("s") => Some(0i32),
+                                    Some("1") | Some("creative") | Some("c") => Some(1i32),
+                                    _ => None,
+                                };
+                                if let Some(gm) = gm {
+                                    if let Some(p) = players.iter_mut().find(|p| p.name == name) {
+                                        let _ = p.reply.send(encode(&Packet::ChangeGameState { reason: 3, value: gm as f32 }));
+                                        let flags = if gm == 1 { 0x0D } else { 0x00 };
+                                        let _ = p.reply.send(encode(&Packet::PlayerAbilities { flags, fly_speed: 0.05, fov_modifier: 0.1 }));
+                                        send_chat(p, &format!("gamemode set to {}", gm));
+                                    }
+                                } else if let Some(p) = players.iter().find(|p| p.name == name) {
+                                    send_chat(p, "usage: /gamemode <0|1|survival|creative>");
+                                }
+                            }
+                            "/give" => {
+                                let item_id: i16 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(-1);
+                                let count: u8 = parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(64);
+                                let damage: i16 = parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
+                                if item_id < 0 {
+                                    if let Some(p) = players.iter().find(|p| p.name == name) { send_chat(p, "usage: /give <item_id> [count] [damage]"); }
+                                } else if let Some(p) = players.iter_mut().find(|p| p.name == name) {
+                                    let slot_idx = p.selected_slot as usize;
+                                    p.hotbar[slot_idx] = Some((item_id, count, damage));
+                                    let window_slot = (36 + slot_idx) as i16;
+                                    let _ = p.reply.send(encode(&Packet::SetSlot { window_id: 0, slot: window_slot, item_id, count, damage }));
+                                    send_chat(p, &format!("gave {} x{}", item_id, count));
+                                }
+                            }
+                            "/time" => {
+                                if parts.get(1).copied() == Some("set") {
+                                    let v: i64 = parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(1000);
+                                    broadcast(&players, &Packet::TimeUpdate { world_age: host.world.total_time as i64, time_of_day: v }, None);
+                                    if let Some(p) = players.iter().find(|p| p.name == name) { send_chat(p, &format!("time set to {}", v)); }
+                                } else if let Some(p) = players.iter().find(|p| p.name == name) {
+                                    send_chat(p, "usage: /time set <value>");
+                                }
+                            }
+                            "/tp" => {
+                                if parts.len() == 4 {
+                                    if let (Ok(x), Ok(y), Ok(z)) = (parts[1].parse::<f64>(), parts[2].parse::<f64>(), parts[3].parse::<f64>()) {
+                                        if let Some(p) = players.iter_mut().find(|p| p.name == name) {
+                                            p.x = x; p.y = y; p.z = z;
+                                            let _ = p.reply.send(encode(&Packet::PlayerPositionAndLook { x, y, z, yaw: p.yaw, pitch: p.pitch, flags: 0, teleport_id: 2 }));
+                                            send_chat(p, &format!("teleported to {} {} {}", x, y, z));
+                                        }
+                                    } else if let Some(p) = players.iter().find(|p| p.name == name) {
+                                        send_chat(p, "usage: /tp <x> <y> <z>");
+                                    }
+                                } else if let Some(p) = players.iter().find(|p| p.name == name) {
+                                    send_chat(p, "usage: /tp <x> <y> <z>");
+                                }
+                            }
+                            _ => {
+                                if let Some(p) = players.iter().find(|p| p.name == name) { send_chat(p, "unknown command. try /help"); }
+                            }
+                        }
+                    } else {
+                        let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
+                        let json = format!("{{\"text\":\"<{}> {}\"}}", name, escaped);
+                        broadcast(&players, &Packet::Chat { message: json, position: 0 }, None);
+                    }
                 }
-                net::NetMessage::Move { name, x, y, z, yaw, pitch, on_ground, position_changed, look_changed } => {
+net::NetMessage::Move { name, x, y, z, yaw, pitch, on_ground, position_changed, look_changed } => {
                     let mut updates: Vec<Packet> = Vec::new();
                     let mut head_yaw: Option<(i32, u8)> = None;
                     if let Some(p) = players.iter_mut().find(|p| p.name == name) {
