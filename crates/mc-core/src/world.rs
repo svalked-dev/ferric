@@ -284,13 +284,15 @@ impl World {
 
     /// Упрощённые пещеры: несколько случайных "червей" вырезают воздух в камне/земле.
     fn generate_caves(&self, chunk: &mut Chunk, cx: i32, cz: i32) {
-        let worms = 2 + (mix64(self.seed ^ ((cx as u64).wrapping_mul(341873128712)) ^ ((cz as u64).wrapping_mul(132897987541))) % 3) as i32;
+        // More caves per chunk to match vanilla 1.12.2 frequency
+        let worms = 6 + (mix64(self.seed ^ ((cx as u64).wrapping_mul(341873128712)) ^ ((cz as u64).wrapping_mul(132897987541))) % 5) as i32;
         for w in 0..worms {
             let mut h = mix64(self.seed ^ ((cx as u64).wrapping_mul(0x9E3779B97F4A7C15)) ^ ((cz as u64).wrapping_mul(0xC2B2AE3D27D4EB4F)) ^ (w as u64));
             let mut x = (h & 0xF) as i32;
             let mut z = ((h >> 4) & 0xF) as i32;
             let mut y = 8 + ((h >> 8) % 50) as i32;
-            let len = 20 + ((h >> 16) % 40) as i32;
+            // longer caves: 30-70 blocks
+            let len = 30 + ((h >> 16) % 41) as i32;
             for _ in 0..len {
                 h = mix64(h ^ 0xBF58476D1CE4E5B9);
                 let r = 1 + ((h >> 20) % 2) as i32; // радиус 1..2
@@ -314,18 +316,18 @@ impl World {
         }
     }
 
-    /// Ванильные деревья (oak): вероятность ~4% (детерминировано по seed).
+    /// Ванильные деревья (oak): вероятность ~16% (детерминировано по seed).
     fn has_tree(&self, x: i32, z: i32) -> bool {
         let n = tree_hash(x, z, self.seed);
-        (n % 100) < 4
+        (n % 100) < 16
     }
 
     /// Высота поверхности для координат (value-noise, детерминировано по seed).
     /// Sea level is 63 (vanilla 1.12.2 overworld).
     fn terrain_height(&self, x: i32, z: i32) -> i32 {
         let n = self.noise2(x, z);
-        // Vanilla 1.12.2: surface ≈ 63 + noise * 4 (clamped so oceans are ~55-62, land ~64-80+)
-        let h = 63 + (n * 16.0).round() as i32;
+        // Vanilla 1.12.2: surface ≈ 63 + noise * 4.5 (clamped so oceans are ~55-62, land ~64-80+)
+        let h = 63 + (n * 18.0).round() as i32;
         h.clamp(2, 128)
     }
 
