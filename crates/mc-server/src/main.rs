@@ -52,6 +52,9 @@ struct Args {
     /// Плоский мир
     #[arg(long, default_value_t = false)]
     flat: bool,
+    /// Режим игры (0 survival, 1 creative)
+    #[arg(long, default_value_t = 0)]
+    gamemode: i32,
 }
 
 struct Player {
@@ -195,7 +198,7 @@ fn main() {
     let (net_tx, net_rx) = std::sync::mpsc::channel();
     let mut players: Vec<Player> = Vec::new();
     if !args.bind.is_empty() {
-        net::spawn_listener(&args.bind, args.max_players, args.seed, args.flat, net_tx)
+        net::spawn_listener(&args.bind, args.max_players, args.seed, args.flat, args.gamemode, net_tx)
             .unwrap_or_else(|e| panic!("--bind {}: {e}", args.bind));
     }
 
@@ -233,7 +236,7 @@ fn main() {
                         let add = Packet::PlayerListItemAdd {
                             uuid: existing.uuid.clone(),
                             name: existing.name.clone(),
-                            gamemode: 0,
+                            gamemode: args.gamemode,
                             ping: 0,
                         };
                         let _ = reply.send(encode(&add));
@@ -248,7 +251,7 @@ fn main() {
                     }
 
                     let add_new = Packet::PlayerListItemAdd {
-                        uuid: uuid.clone(), name: name.clone(), gamemode: 0, ping: 0,
+                        uuid: uuid.clone(), name: name.clone(), gamemode: args.gamemode, ping: 0,
                     };
                     let _ = reply.send(encode(&add_new));
                     broadcast(&players, &add_new, None);
