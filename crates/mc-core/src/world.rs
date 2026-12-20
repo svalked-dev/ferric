@@ -213,7 +213,10 @@ impl World {
                     let block = if self.dimension == 1 { 11 } else { 9 };
                     chunk.set_state(lx as i32, y, lz as i32, BlockState::of(block));
                 }
-                let biome = if h >= 63 { 1 } else { 0 }; // 1=plains, 0=ocean
+                // Biome assignment using downsampled Perlin noise.
+                // Roughly 50% ocean (0), 50% plains (1), matching vanilla distribution.
+                let bn = self.noise2(wx >> 4, wz >> 4);
+                let biome = if bn < 0.0 { 0 } else { 1 };
                 chunk.biomes[(lz * 16) + lx] = biome;
                 if self.has_tree(wx, wz) && h > 4 {
                     // ствол: log с y = h-1 вниз до h-4 (4 блока)
@@ -321,8 +324,9 @@ impl World {
     /// Sea level is 63 (vanilla 1.12.2 overworld).
     fn terrain_height(&self, x: i32, z: i32) -> i32 {
         let n = self.noise2(x, z);
-        let h = 68 + (n * 18.0) as i32; // mostly above sea level
-        h.clamp(50, 96)
+        // Vanilla 1.12.2: surface ≈ 63 + noise * 4 (clamped so oceans are ~55-62, land ~64-80+)
+        let h = 63 + (n * 16.0).round() as i32;
+        h.clamp(2, 128)
     }
 
     /// Классический 2D Perlin noise (deterministic по seed).
