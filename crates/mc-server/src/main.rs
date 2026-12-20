@@ -303,7 +303,8 @@ fn main() {
                     }
                 }
                 net::NetMessage::Dig { x, y, z, status } => {
-                    if status == 0 || status == 2 {
+                    // 0=started, 1=cancelled, 2=finished, 3=drop stack, 4=drop item, 5=shoot/eat, 6=swap hand
+                    if status == 2 {
                         host.world.set_block_state(x, y, z, BlockState::of(0));
                         broadcast(&players, &Packet::BlockChange { x, y, z, block_state_id: 0 }, None);
                     }
