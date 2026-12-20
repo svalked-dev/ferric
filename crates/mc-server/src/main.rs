@@ -281,13 +281,72 @@ fn main() {
                             let json = format!("{{\"text\":\"{}\"}}", text.replace('\\', "\\\\").replace('"', "\\\""));
                             let _ = p.reply.send(encode(&Packet::Chat { message: json, position: 0 }));
                         };
+                        let parse_block = |s: &str| -> Option<i16> {
+                            if let Ok(id) = s.parse::<i16>() { return Some(id); }
+                            let name = s.trim_start_matches("minecraft:").to_lowercase();
+                            Some(match name.as_str() {
+                                "stone" => 1, "grass" => 2, "dirt" => 3, "cobblestone"|"cobble" => 4,
+                                "planks"|"oak_planks" => 5, "sapling" => 6, "bedrock" => 7,
+                                "water" => 9, "lava" => 11, "sand" => 12, "gravel" => 13,
+                                "gold_ore" => 14, "iron_ore" => 15, "coal_ore" => 16,
+                                "log"|"oak_log" => 17, "leaves"|"oak_leaves" => 18,
+                                "glass" => 20, "lapis_ore" => 21, "lapis_block" => 22,
+                                "sandstone" => 24, "bed" => 26, "golden_rail" => 27,
+                                "web" => 30, "tallgrass" => 31, "deadbush" => 32,
+                                "wool" => 35, "yellow_flower" => 37, "red_flower" => 38,
+                                "brown_mushroom" => 39, "red_mushroom" => 40,
+                                "gold_block" => 41, "iron_block" => 42, "double_stone_slab" => 43,
+                                "stone_slab" => 44, "brick_block"|"bricks" => 45, "tnt" => 46,
+                                "bookshelf" => 47, "mossy_cobblestone" => 48, "obsidian" => 49,
+                                "torch" => 50, "fire" => 51, "mob_spawner" => 52,
+                                "oak_stairs" => 53, "chest" => 54, "diamond_ore" => 56,
+                                "diamond_block" => 57, "crafting_table" => 58, "farmland" => 60,
+                                "furnace" => 61, "ladder" => 65, "rail" => 66,
+                                "stone_stairs" => 67, "lever" => 69, "stone_pressure_plate" => 70,
+                                "wooden_pressure_plate" => 72, "redstone_ore" => 73,
+                                "redstone_torch" => 76, "stone_button" => 77, "snow_layer" => 78,
+                                "ice" => 79, "snow" => 80, "cactus" => 81, "clay" => 82,
+                                "reeds"|"sugar_cane" => 83, "fence" => 85, "pumpkin" => 86,
+                                "netherrack" => 87, "soul_sand" => 88, "glowstone" => 89,
+                                "portal" => 90, "lit_pumpkin"|"jack_o_lantern" => 91,
+                                "stained_glass" => 95, "trapdoor" => 96, "stonebrick" => 98,
+                                "iron_bars" => 101, "glass_pane" => 102, "melon_block" => 103,
+                                "fence_gate" => 107, "brick_stairs" => 108, "stone_brick_stairs" => 109,
+                                "mycelium" => 110, "waterlily" => 111, "nether_brick" => 112,
+                                "nether_brick_fence" => 113, "nether_brick_stairs" => 114,
+                                "enchanting_table" => 116, "end_portal_frame" => 120,
+                                "end_stone" => 121, "redstone_lamp" => 123,
+                                "oak_slab" => 126, "cocoa" => 127, "sandstone_stairs" => 128,
+                                "emerald_ore" => 129, "ender_chest" => 130, "emerald_block" => 133,
+                                "spruce_stairs" => 134, "birch_stairs" => 135, "jungle_stairs" => 136,
+                                "cobblestone_wall" => 139, "quartz_ore" => 153, "quartz_block" => 155,
+                                "quartz_stairs" => 156, "stained_hardened_clay" => 159,
+                                "hay_block" => 170, "hardened_clay" => 172, "coal_block" => 173,
+                                "packed_ice" => 174, "acacia_stairs" => 163, "dark_oak_stairs" => 164,
+                                "slime" => 165, "grass_path" => 208, "prismarine" => 168,
+                                "sea_lantern" => 169, "magma" => 213, "nether_wart_block" => 214,
+                                "red_nether_brick" => 215, "bone_block" => 216, "concrete" => 251,
+                                "concrete_powder" => 252,
+                                "diamond_pickaxe" => 278, "diamond_axe" => 279, "diamond_sword" => 276,
+                                "diamond_shovel" => 277, "stick" => 280, "bread" => 297,
+                                "apple" => 260, "iron_ingot" => 265, "gold_ingot" => 266,
+                                "diamond" => 264, "coal" => 263, "redstone" => 331,
+                                _ => return None,
+                            })
+                        };
                         match cmd {
                             "/help" => {
                                 if let Some(p) = players.iter().find(|p| p.name == name) {
-                                    send_chat(p, "commands: /help /gamemode <0|1|survival|creative> /give <item_id> [count] [damage] /time set <value> /tp <x> <y> <z>");
+                                    send_chat(p, "commands: /help /gamemode <0|1|survival|creative> /give <id|name> [count] [damage] /setblock <x> <y> <z> <id|name> /time set <value> /tp <x> <y> <z> /list");
                                 }
                             }
-                            "/gamemode" => {
+                            "/list" => {
+                                let names = players.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ");
+                                if let Some(p) = players.iter().find(|p| p.name == name) {
+                                    send_chat(p, &format!("players ({}): {}", players.len(), names));
+                                }
+                            }
+                            "/gamemode" | "/gm" => {
                                 let gm = match parts.get(1).copied() {
                                     Some("0") | Some("survival") | Some("s") => Some(0i32),
                                     Some("1") | Some("creative") | Some("c") => Some(1i32),
@@ -304,18 +363,31 @@ fn main() {
                                     send_chat(p, "usage: /gamemode <0|1|survival|creative>");
                                 }
                             }
-                            "/give" => {
-                                let item_id: i16 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(-1);
+                            "/give" | "/i" => {
+                                let item_id = parts.get(1).and_then(|v| parse_block(v)).unwrap_or(-1);
                                 let count: u8 = parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(64);
                                 let damage: i16 = parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
                                 if item_id < 0 {
-                                    if let Some(p) = players.iter().find(|p| p.name == name) { send_chat(p, "usage: /give <item_id> [count] [damage]"); }
+                                    if let Some(p) = players.iter().find(|p| p.name == name) { send_chat(p, "usage: /give <id|name> [count] [damage]"); }
                                 } else if let Some(p) = players.iter_mut().find(|p| p.name == name) {
                                     let slot_idx = p.selected_slot as usize;
                                     p.hotbar[slot_idx] = Some((item_id, count, damage));
                                     let window_slot = (36 + slot_idx) as i16;
                                     let _ = p.reply.send(encode(&Packet::SetSlot { window_id: 0, slot: window_slot, item_id, count, damage }));
                                     send_chat(p, &format!("gave {} x{}", item_id, count));
+                                }
+                            }
+                            "/setblock" => {
+                                if parts.len() < 5 {
+                                    if let Some(p) = players.iter().find(|p| p.name == name) { send_chat(p, "usage: /setblock <x> <y> <z> <id|name>"); }
+                                } else if let (Ok(x), Ok(y), Ok(z), Some(block_id)) = (parts[1].parse::<i32>(), parts[2].parse::<i32>(), parts[3].parse::<i32>(), parse_block(parts[4])) {
+                                    let bs = BlockState::of(block_id as u16);
+                                    host.world.set_block_state(x, y, z, bs);
+                                    let block_state_id = ((bs.block as i32) << 4) | ((bs.meta as i32) & 0xF);
+                                    broadcast(&players, &Packet::BlockChange { x, y, z, block_state_id }, None);
+                                    if let Some(p) = players.iter().find(|p| p.name == name) { send_chat(p, &format!("setblock {} {} {} -> {}", x, y, z, block_id)); }
+                                } else if let Some(p) = players.iter().find(|p| p.name == name) {
+                                    send_chat(p, "usage: /setblock <x> <y> <z> <id|name>");
                                 }
                             }
                             "/time" => {
