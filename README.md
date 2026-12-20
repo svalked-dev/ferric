@@ -24,7 +24,6 @@
 - basic chunk streaming around player
 - survival/creative mode setup
 - starter items on join
-- server time set to ulyanovsk (utc+4)
 - native mod loader (cdylib, c abi) with example mod
 - java bridge process (experimental)
 
