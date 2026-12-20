@@ -198,7 +198,7 @@ impl World {
                     chunk.set_state(lx as i32, y, lz as i32, state);
                 }
                 // Простая декорация: высокая трава на части блоков травы.
-                if h >= 63 {
+                if h >= 60 {
                     let deco = tree_hash(wx, wz, self.seed ^ 0xDEC0);
                     if deco.is_multiple_of(5) {
                         // tallgrass (id 31, meta 1) — ставим как блок над травой
@@ -208,12 +208,12 @@ impl World {
                         chunk.set_state(lx as i32, h + 1, lz as i32, BlockState::of(37));
                     }
                 }
-                for y in (h + 1)..=63 {
+                for y in (h + 1)..=58 {
                     // в нижнем мире вода, в небе в лаву
                     let block = if self.dimension == 1 { 11 } else { 9 };
                     chunk.set_state(lx as i32, y, lz as i32, BlockState::of(block));
                 }
-                let biome = if h > 64 { 3 } else { 1 };
+                let biome = if h > 60 { 1 } else { 0 };
                 chunk.biomes[(lz * 16) + lx] = biome;
                 if self.has_tree(wx, wz) && h > 4 {
                     // ствол: log с y = h-1 вниз до h-4 (4 блока)
