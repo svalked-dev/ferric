@@ -247,23 +247,48 @@ impl World {
 
     /// Простая генерация руд в камне (1.12.2-подобные ID и высоты).
     fn generate_ores(&self, chunk: &mut Chunk, cx: i32, cz: i32) {
-        // (block_id, attempts, min_y, max_y, vein)
-        let ores: &[(u16, u32, i32, i32, usize)] = &[
-            (16, 20, 0, 128, 16), // coal
-            (15, 20, 0, 64, 8),   // iron
-            (14, 2, 0, 32, 8),    // gold
-            (56, 1, 0, 16, 7),    // diamond
-            (73, 8, 0, 16, 7),    // redstone
-            (21, 1, 0, 32, 6),    // lapis
+        // Vanilla 1.12.2 ore distributions:
+        // Coal: 0-192 triangular (more common mid-range)
+        // Iron: -64 to 72 uniform
+        // Gold: 0-32 triangular
+        // Diamond: -64 to 16 triangular
+        // Redstone: -64 to 15 uniform
+        // Lapis: 0-32 uniform
+        let ores: &[(u16, u32, i32, i32, f64, bool)] = &[
+            (16, 20, 0, 192, 1.0/192.0, true),   // coal - triangular
+            (15, 20, -64, 72, 1.0/136.0, false), // iron - uniform
+            (14, 4, 0, 32, 1.0/32.0, true),      // gold - triangular
+            (56, 1, -64, 16, 1.0/72.0, true),    // diamond - triangular
+            (73, 8, -64, 15, 1.0/72.0, false),   // redstone - uniform
+            (21, 1, 0, 32, 1.0/32.0, false),     // lapis - uniform
         ];
-        for (ore, attempts, min_y, max_y, vein) in ores.iter().copied() {
+        for (ore, attempts, min_y, max_y, dist, triangular) in ores.iter().copied() {
             for i in 0..attempts {
                 let h = ore_hash(cx, cz, self.seed, ore as u64, i as u64);
                 let lx = (h & 0xF) as i32;
                 let lz = ((h >> 4) & 0xF) as i32;
-                let range = (max_y - min_y).max(1) as u64;
-                let y = min_y + ((h >> 8) % range) as i32;
-                self.place_vein(chunk, OreVein { lx, y, lz, ore, size: vein, seed: h >> 16 });
+                let y: i32 = if triangular {
+                    // Triangular distribution: more common in middle of range
+                    let range = (max_y - min_y) as f64;
+                    let u = (h as f64) / ((1u64 << 32) as f64);
+                    // Prefer middle values using (3u - 2u^2) formula
+                    // Clamp to [0,1] then scale to [min_y, max_y]
+                    let t = (3.0 * u - 2.0 * u * u).max(0.0).min(1.0);
+                    (min_y as f64 + t * (max_y as f64 - min_y as f64)) as i32
+                } else {
+                    // Uniform distribution
+                    min_y + ((h >> 8) % ((max_y - min_y) as u64)) as i32
+                };
+                let vein_size: usize = match ore {
+                    16 => 16, // coal
+                    15 => 8,  // iron
+                    14 => 8,  // gold
+                    56 => 7,  // diamond
+                    73 => 7,  // redstone
+                    21 => 6,  // lapis
+                    _ => 8,
+                };
+                self.place_vein(chunk, OreVein { lx, y, lz, ore, size: vein_size, seed: h >> 16 });
             }
         }
     }
