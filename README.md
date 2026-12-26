@@ -1,4 +1,4 @@
-# ferric
+# tetsu
 
 - wip
 - clean room rewrite of minecraft 1.12.2 in rust
